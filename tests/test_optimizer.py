@@ -1,0 +1,739 @@
+"""Unit tests for FM27 multi-scenario tactic optimizer."""
+from __future__ import annotations
+
+import base64
+import ctypes
+import math
+from pathlib import Path
+import random
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from optimizer.archive import PRIMARY_UNDERDOG_NICHES, OptimizerArchive
+from optimizer.complexity import compute_complexity_from_dicts
+from optimizer.engine_bridge import EngineBridge, is_steam_running
+from optimizer.genome import (
+    CatalogDomain,
+    TacticGenome,
+    build_initial_seeds,
+    crossover,
+    generate_refinement_neighbors,
+    mutate,
+    validate_and_repair,
+)
+from optimizer.publisher import publish_run_to_docs
+from optimizer.scoring import aggregate_matches, calc_xpts, paired_comparison
+from optimizer.search import (
+    MODE_PRESETS,
+    LiveCheckpointer,
+    ModeConfig,
+    _evaluate_missing,
+    apply_process_priority,
+    build_schedule,
+    disable_console_quick_edit,
+    is_budget_exhausted,
+    parse_args,
+    run_multi_round_refinement,
+)
+from optimizer.squads_and_opponents import OPPONENT_PRESET_SPECS, OpponentPreset, build_scaled_attributes
+
+
+CATALOG_PATH = Path(__file__).resolve().parents[1] / "vendor" / "fm-tactics-lab" / "private" / "catalog.json"
+
+
+class TestScoring(unittest.TestCase):
+    def test_poisson_xpts_identities(self) -> None:
+        self.assertAlmostEqual(calc_xpts(0.0, 0.0), 1.0, places=9)
+        a, b = 2.1, 0.9
+        # Draw probability on truncated Poisson 0..12
+        # Verify xPts(a,b) + xPts(b,a) = 3 - P(draw) <= 3.0 and >= 2.0
+        s = calc_xpts(a, b) + calc_xpts(b, a)
+        self.assertGreater(s, 2.0)
+        self.assertLess(s, 3.0)
+        self.assertGreater(calc_xpts(2.5, 0.8), calc_xpts(1.5, 0.8))
+        self.assertLess(calc_xpts(1.5, 2.0), calc_xpts(1.5, 0.8))
+
+    def test_aggregate_and_paired_comparison(self) -> None:
+        rows_a = [
+            {"tier": "underdog", "opponent_id": "o1", "opponent_formation": "4-2-3-1", "venue": "H", "seed": 1,
+             "goals_for": 1, "goals_against": 1, "xg_for": 1.1, "xg_against": 1.2, "shots_for": 9, "shots_against": 11, "possession_for": 0.46},
+            {"tier": "underdog", "opponent_id": "o2", "opponent_formation": "4-4-2", "venue": "A", "seed": 2,
+             "goals_for": 0, "goals_against": 2, "xg_for": 0.7, "xg_against": 1.9, "shots_for": 6, "shots_against": 14, "possession_for": 0.42},
+        ]
+        rows_b = [
+            {"tier": "underdog", "opponent_id": "o1", "opponent_formation": "4-2-3-1", "venue": "H", "seed": 1,
+             "goals_for": 2, "goals_against": 1, "xg_for": 1.9, "xg_against": 1.0, "shots_for": 13, "shots_against": 8, "possession_for": 0.50},
+            {"tier": "underdog", "opponent_id": "o2", "opponent_formation": "4-4-2", "venue": "A", "seed": 2,
+             "goals_for": 1, "goals_against": 1, "xg_for": 1.4, "xg_against": 1.3, "shots_for": 10, "shots_against": 11, "possession_for": 0.48},
+        ]
+        st_b = aggregate_matches(rows_b)
+        self.assertEqual(st_b.matches, 2)
+        self.assertEqual(st_b.wins, 1)
+        self.assertEqual(st_b.draws, 1)
+        self.assertAlmostEqual(st_b.ppg, 2.0, places=6)
+        self.assertTrue(math.isfinite(st_b.ppg_ci95))
+
+        cmp = paired_comparison(rows_a, rows_b)
+        self.assertEqual(cmp.pairs, 2)
+        self.assertGreater(cmp.delta_xpts, 0.5)
+        self.assertGreater(cmp.delta_ppg, 1.0)
+        self.assertGreater(cmp.t_stat_xpts, 2.0)
+
+
+class TestGenomeAndComplexity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.domain = CatalogDomain.from_file(CATALOG_PATH)
+        cls.seeds = build_initial_seeds(cls.domain)
+
+    def _assert_valid_genome(self, g: TacticGenome) -> None:
+        self.assertGreaterEqual(g.mentality, 1)
+        self.assertLessEqual(g.mentality, 7)
+        self.assertFalse(self.domain.has_ti_conflict(g.instructions))
+        for phase, cells in ((0, g.ip_cells), (1, g.oop_cells)):
+            self.assertEqual(len(cells), 11)
+            positions = [c["position"] for c in cells]
+            self.assertEqual(positions[0], "GK")
+            self.assertEqual(len(set(positions)), 11)
+            for c in cells:
+                self.assertIn(c["role"], self.domain.allowed_roles(positions, phase, c["position"]))
+                self.assertEqual(c["duty"], "0")
+                policy = self.domain.cell_policy(phase, c["position"], c["role"], "0")
+                for gid_str, val in c["instructions"].items():
+                    if val != 0:
+                        self.assertEqual(self.domain.pi_groups[int(gid_str)]["phase"], phase)
+                        self.assertEqual(policy[int(val)], "0")
+
+    def test_seeds_valid_and_diverse(self) -> None:
+        self.assertGreaterEqual(len(self.seeds), 20)
+        for g in self.seeds:
+            self._assert_valid_genome(g)
+        self.assertTrue(any(g.oop_defenders_count == 5 for g in self.seeds))
+        self.assertTrue(any(g.oop_defenders_count == 4 and g.phase_shift_count <= 4 for g in self.seeds))
+        self.assertTrue(any(g.complexity().team_raw <= 22 for g in self.seeds))
+
+    def test_100_random_mutations_and_crossovers_valid(self) -> None:
+        rng = random.Random(42)
+        for i in range(100):
+            parent = rng.choice(self.seeds)
+            mutated = mutate(parent, self.domain, rng)
+            self._assert_valid_genome(mutated)
+            if i % 3 == 0:
+                p2 = rng.choice(self.seeds)
+                child = crossover(mutated, p2, self.domain, rng)
+                self._assert_valid_genome(child)
+
+    def test_repair_strips_illegal_inputs(self) -> None:
+        g = self.seeds[0]
+        broken = TacticGenome(
+            mentality=99,
+            instructions={**g.instructions, "28": 1848850767, "31": 809924212},  # overlap+underlap conflict
+            ip_cells=tuple({**c, "instructions": {**c["instructions"], "14": 34}} for c in g.ip_cells),
+            oop_cells=g.oop_cells,
+        )
+        fixed = validate_and_repair(broken, self.domain)
+        self._assert_valid_genome(fixed)
+        self.assertEqual(fixed.mentality, 7)
+        self.assertEqual(fixed.ip_cells[1]["instructions"]["14"], 0)
+
+    def test_complexity_values_reasonable(self) -> None:
+        # Low-complexity seed should be strictly simpler than heavy meta seed
+        low_seed = min(self.seeds, key=lambda g: g.complexity().team_raw)
+        high_seed = max(self.seeds, key=lambda g: g.complexity().team_raw)
+        c_low = compute_complexity_from_dicts(low_seed.instructions, list(low_seed.ip_cells), list(low_seed.oop_cells))
+        c_high = compute_complexity_from_dicts(high_seed.instructions, list(high_seed.ip_cells), list(high_seed.oop_cells))
+        self.assertLessEqual(c_low.team_raw, 22)
+        self.assertGreater(c_high.team_raw, c_low.team_raw)
+
+    def test_refinement_neighbors_constraints(self) -> None:
+        b4 = next(g for g in self.seeds if g.oop_defenders_count == 4 and g.phase_shift_count <= 4)
+        nbrs = generate_refinement_neighbors(b4, self.domain, preserve_back4_practical=True)
+        self.assertGreater(len(nbrs), 10)
+        for _, n in nbrs[:25]:
+            self._assert_valid_genome(n)
+            self.assertEqual(n.oop_defenders_count, 4)
+            self.assertLessEqual(n.phase_shift_count, 4)
+
+
+class TestArchiveAndSquads(unittest.TestCase):
+    def test_archive_sqlite_save_and_resume(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seeds = build_initial_seeds(domain)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "optimizer.db"
+            arch = OptimizerArchive(db_path)
+            g0, g1 = seeds[0], seeds[9]
+            id0 = arch.register_genome(g0, "seed", 0)
+            id1 = arch.register_genome(g1, "seed", 0)
+            rows = []
+            for s in range(10):
+                rows.append({
+                    "genome_id": id0, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 3, "goals_against": 1, "xg_for": 2.4, "xg_against": 0.9,
+                    "shots_for": 16, "shots_against": 7, "possession_for": 0.54, "native_elapsed_s": 0.5,
+                })
+                rows.append({
+                    "genome_id": id1, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 1, "goals_against": 1, "xg_for": 1.1, "xg_against": 1.1,
+                    "shots_for": 10, "shots_against": 10, "possession_for": 0.49, "native_elapsed_s": 0.5,
+                })
+            arch.record_matches(rows)
+            arch.set_meta("elapsed_seconds", 42.5)
+            niches = arch.compute_niches(PRIMARY_UNDERDOG_NICHES)
+            self.assertEqual(niches["underdog_overall"][0], id0)
+            arch.close()
+
+            # Reopen and verify persistence
+            arch2 = OptimizerArchive(db_path)
+            self.assertEqual(len(arch2.genomes), 2)
+            self.assertEqual(arch2.total_matches(), 20)
+            self.assertAlmostEqual(arch2.get_meta("elapsed_seconds"), 42.5)
+            self.assertEqual(arch2.stats_for(id0, "underdog").wins, 10)
+            arch2.close()
+
+    def test_synthetic_attributes_and_schedule(self) -> None:
+        gk = build_scaled_attributes(True, 11.0 / 13.0)
+        out = build_scaled_attributes(False, 11.0 / 13.0)
+        self.assertEqual(len(gk), 69)
+        self.assertEqual(gk[0], 20)
+        self.assertTrue(all(v == 20 for v in out[2:15]))
+        self.assertTrue(all(1 <= v <= 100 for v in out[15:]))
+        fake_opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS]
+        sched = build_schedule(fake_opps, "underdog", 24)
+        self.assertEqual(len(sched), 24)
+        self.assertEqual(sum(1 for x in sched if x["venue"] == "H"), 12)
+        self.assertEqual(sum(1 for x in sched if x["venue"] == "A"), 12)
+
+
+class TestMarathonAndMultiRound(unittest.TestCase):
+    def test_marathon_preset_and_budget_logic(self) -> None:
+        m = MODE_PRESETS["marathon"]
+        self.assertEqual(m.evolve_gens, 0)
+        self.assertEqual(m.default_max_hours, 0.0)
+        self.assertEqual(m.default_max_matches, 0)
+        self.assertGreaterEqual(m.refine_rounds, 3)
+        self.assertGreater(m.default_report_interval_min, 0.0)
+
+        self.assertFalse(is_budget_exhausted(999999.0, 999999, 0.0, 0))
+        self.assertTrue(is_budget_exhausted(3600.0, 10, 1.0, 0))
+        self.assertTrue(is_budget_exhausted(10.0, 500, 0.0, 500))
+        self.assertTrue(is_budget_exhausted(10.0, 400, 0.0, 500, reserve_fraction=0.8))
+        self.assertFalse(is_budget_exhausted(100.0, 399, 0.0, 500, reserve_fraction=0.8))
+
+    def test_multi_round_refinement_accepts_chained_improvements(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seeds = build_initial_seeds(domain)
+        base_g = TacticGenome(
+            mentality=4,
+            instructions=dict(seeds[0].instructions),
+            ip_cells=seeds[0].ip_cells,
+            oop_cells=seeds[0].oop_cells,
+        )
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        class MockBridge:
+            def __init__(self) -> None:
+                self.domain = domain
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                rows = []
+                for job in jobs:
+                    g = genomes_by_id[job["genome_id"]]
+                    # Reward higher mentality monotonically so chained rounds advance 4 -> 5 -> 6 -> 7 -> stop
+                    bonus = 0.55 * (g.mentality - 4)
+                    xg_f = 1.2 + bonus
+                    xg_a = 1.4
+                    rows.append({
+                        "genome_id": job["genome_id"],
+                        "tier": job["tier"],
+                        "opponent_id": job["opponent_id"],
+                        "opponent_formation": opp_map[job["opponent_id"]].formation_group,
+                        "venue": job["venue"],
+                        "seed": int(job["seed"]),
+                        "goals_for": 2 if g.mentality >= 6 else 1,
+                        "goals_against": 1,
+                        "xg_for": xg_f,
+                        "xg_against": xg_a,
+                        "shots_for": 12,
+                        "shots_against": 9,
+                        "possession_for": 0.50,
+                        "native_elapsed_s": 0.01,
+                    })
+                return rows
+
+        cfg = ModeConfig(
+            name="test_full",
+            stage1_matches=6,
+            stage2_matches=12,
+            stage2b_matches=12,
+            evolve_gens=1,
+            gen_offspring=4,
+            refine_niches=1,
+            refine_rounds=4,
+            refine_max_neighbors=300,
+            refine_screen_matches=6,
+            refine_confirm_matches=8,
+            final_per_tier=12,
+            default_max_hours=0.0,
+            default_max_matches=0,
+            marathon_cycle_gens=2,
+            random_immigrants_per_gen=0,
+            default_report_interval_min=0.0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt.db")
+            gid = arch.register_genome(base_g, "seed", 0)
+            sched = build_schedule(opps, "underdog", 6, base_seed=100000)
+            bridge = MockBridge()
+            arch.record_matches(bridge.evaluate_jobs([{"genome_id": gid, **s} for s in sched], arch.genomes, opp_map, Path(tmp)))
+
+            checkpoints = 0
+
+            def on_ckpt() -> None:
+                nonlocal checkpoints
+                checkpoints += 1
+
+            accepted = run_multi_round_refinement(
+                bridge=bridge,
+                archive=arch,
+                opponents=opps,
+                opponents_by_id=opp_map,
+                niches_to_refine=[PRIMARY_UNDERDOG_NICHES[0]],
+                cfg=cfg,
+                work_dir=Path(tmp),
+                rng=random.Random(1),
+                cycle_idx=1,
+                budget_fn=lambda: False,
+                checkpoint_fn=on_ckpt,
+                stage1_min_matches=6,
+            )
+            self.assertEqual(accepted, 3)  # mentality 4 -> 5 -> 6 -> 7, then stops cleanly at round 4
+            self.assertEqual(checkpoints, 3)
+            niches = arch.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=6)
+            winner_gid = niches["underdog_overall"][0]
+            self.assertEqual(arch.genomes[winner_gid].mentality, 7)
+            arch.close()
+
+    def test_live_checkpointer_atomic_and_caches_exports(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seeds = build_initial_seeds(domain)
+        export_calls: list[str] = []
+
+        class MockExportBridge:
+            def __init__(self) -> None:
+                self.domain = domain
+
+            def export_fmf(self, genome, out_path, name):
+                export_calls.append(genome.genome_id)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b"FMF_MOCK")
+                return {"native_roundtrip_verified": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            exports_dir = run_dir / "exports"
+            run_dir.mkdir(parents=True)
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            gid = arch.register_genome(seeds[0], "seed", 0)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 2, "goals_against": 1, "xg_for": 1.8, "xg_against": 1.0,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.52, "native_elapsed_s": 0.2,
+                }
+                for s in range(8)
+            ])
+            ckpt = LiveCheckpointer(
+                bridge=MockExportBridge(),
+                archive=arch,
+                run_dir=run_dir,
+                exports_dir=exports_dir,
+                mode_name="marathon",
+                workers=4,
+                interval_minutes=30.0,
+                get_elapsed_fn=lambda: 120.0,
+                min_matches_for_niches=6,
+            )
+            ckpt.cycle = 2
+            ckpt.generation = 7
+            self.assertFalse(ckpt.maybe_publish(force=False))
+            self.assertTrue(ckpt.maybe_publish(force=True, status="运行中 (Live)"))
+            self.assertEqual(len(export_calls), 1)
+            # Second publish without champion change should hit cache and not re-export FMF
+            self.assertTrue(ckpt.maybe_publish(force=True, status="运行中 (Live)"))
+            self.assertEqual(len(export_calls), 1)
+
+            html_text = (run_dir / "report.html").read_text(encoding="utf8")
+            self.assertIn("运行中 (Live)", html_text)
+            self.assertIn("第 2 轮 / 第 7 代", html_text)
+            self.assertFalse((run_dir / "report.html.tmp").exists())
+            self.assertFalse((run_dir / "report.md.tmp").exists())
+            arch.close()
+
+
+class TestThrottleAndPriority(unittest.TestCase):
+    def test_parse_args_priority_and_cooldown_defaults(self) -> None:
+        default_ns = parse_args([])
+        self.assertEqual(default_ns.workers, 3)
+        self.assertEqual(default_ns.priority, "low")
+        self.assertEqual(default_ns.cooldown_seconds, 0.0)
+
+        custom_ns = parse_args(
+            ["--mode", "marathon", "--workers", "2", "--priority", "below_normal", "--cooldown-seconds", "5.5"]
+        )
+        self.assertEqual(custom_ns.mode, "marathon")
+        self.assertEqual(custom_ns.workers, 2)
+        self.assertEqual(custom_ns.priority, "below_normal")
+        self.assertEqual(custom_ns.cooldown_seconds, 5.5)
+
+    def test_apply_process_priority_roundtrip(self) -> None:
+        if sys.platform != "win32":
+            self.assertEqual(apply_process_priority("low"), "low")
+            return
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+        kernel32.GetPriorityClass.restype = wintypes.DWORD
+        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetPriorityClass.restype = wintypes.BOOL
+        handle = kernel32.GetCurrentProcess()
+        orig_cls = kernel32.GetPriorityClass(handle)
+        self.assertNotEqual(orig_cls, 0)
+        try:
+            for name, expected_flag in (("low", 0x00000040), ("below_normal", 0x00004000), ("normal", 0x00000020)):
+                self.assertEqual(apply_process_priority(name), name)
+                self.assertEqual(kernel32.GetPriorityClass(handle), expected_flag)
+            with self.assertRaises(ValueError):
+                apply_process_priority("realtime_invalid")
+        finally:
+            kernel32.SetPriorityClass(handle, orig_cls)
+
+    def test_evaluate_missing_chunking_and_cooldown(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+        opps = [
+            OpponentPreset("opp_1", "4-2-3-1", "a.tac", {}),
+            OpponentPreset("opp_2", "4-4-2", "b.tac", {}),
+        ]
+        opp_map = {o.opponent_id: o for o in opps}
+        chunk_lengths: list[int] = []
+        sleeps: list[float] = []
+
+        class MockChunkBridge:
+            workers = 2
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, *, cleanup_logs=True):
+                chunk_lengths.append(len(jobs))
+                return [
+                    {
+                        "genome_id": j["genome_id"],
+                        "tier": j["tier"],
+                        "opponent_id": j["opponent_id"],
+                        "opponent_formation": j["opponent_formation"],
+                        "venue": j["venue"],
+                        "seed": j["seed"],
+                        "goals_for": 1,
+                        "goals_against": 0,
+                        "xg_for": 1.4,
+                        "xg_against": 0.8,
+                        "shots_for": 10,
+                        "shots_against": 7,
+                        "possession_for": 0.49,
+                        "native_elapsed_s": 0.1,
+                    }
+                    for j in jobs
+                ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt.db")
+            gid = arch.register_genome(seed_g, "seed", 0)
+            sched = build_schedule(opps, "underdog", 120, base_seed=100000)
+            with patch("optimizer.search.time.sleep", side_effect=lambda sec: sleeps.append(sec)):
+                recorded = _evaluate_missing(
+                    bridge=MockChunkBridge(),
+                    archive=arch,
+                    opponents_by_id=opp_map,
+                    genome_ids=[gid],
+                    schedule=sched,
+                    work_dir=Path(tmp),
+                    label="TestChunk",
+                    cooldown_seconds=2.5,
+                )
+            self.assertEqual(recorded, 120)
+            self.assertEqual(chunk_lengths, [48, 48, 24])
+            self.assertEqual(sleeps, [2.5, 2.5, 2.5])
+            self.assertEqual(arch.total_matches(), 120)
+            arch.close()
+
+    def test_disable_console_quick_edit_mask_and_non_console(self) -> None:
+        if sys.platform != "win32":
+            self.assertFalse(disable_console_quick_edit())
+            return
+
+        class FakeFn:
+            def __init__(self, impl) -> None:
+                self.impl = impl
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self.impl(*args)
+
+        def make_kernel32(initial_mode: int, get_ok: bool):
+            set_calls: list[tuple[int, int]] = []
+
+            class FakeKernel32:
+                def __init__(self) -> None:
+                    self.GetStdHandle = FakeFn(lambda std_id: 0x1234)
+                    self.GetConsoleMode = FakeFn(self._get_mode)
+                    self.SetConsoleMode = FakeFn(self._set_mode)
+
+                def _get_mode(self, handle, out_ptr) -> int:
+                    if not get_ok:
+                        return 0
+                    out_ptr._obj.value = initial_mode
+                    return 1
+
+                def _set_mode(self, handle, mode: int) -> int:
+                    set_calls.append((handle, mode))
+                    return 1
+
+            return FakeKernel32(), set_calls
+
+        k_con, calls_con = make_kernel32(0x00F7, True)
+        with patch("optimizer.search.ctypes.WinDLL", return_value=k_con):
+            self.assertTrue(disable_console_quick_edit())
+        self.assertEqual(len(calls_con), 1)
+        self.assertEqual(calls_con[0][1], (0x00F7 & ~0x0040) | 0x0080)
+        self.assertEqual(calls_con[0][1], 0x00B7)
+
+        k_pipe, calls_pipe = make_kernel32(0x00F7, False)
+        with patch("optimizer.search.ctypes.WinDLL", return_value=k_pipe):
+            self.assertFalse(disable_console_quick_edit())
+        self.assertEqual(calls_pipe, [])
+
+
+class TestExportResilience(unittest.TestCase):
+    def test_live_checkpointer_tolerant_when_fmf_export_fails(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seeds = build_initial_seeds(domain)
+
+        class FailingExportBridge:
+            def __init__(self) -> None:
+                self.domain = domain
+
+            def export_fmf(self, genome, out_path, name):
+                raise RuntimeError("Steam offline")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            exports_dir = run_dir / "exports"
+            run_dir.mkdir(parents=True)
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            gid = arch.register_genome(seeds[0], "seed", 0)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 2, "goals_against": 1, "xg_for": 1.8, "xg_against": 1.0,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.52, "native_elapsed_s": 0.2,
+                }
+                for s in range(8)
+            ])
+            ckpt = LiveCheckpointer(
+                bridge=FailingExportBridge(),
+                archive=arch,
+                run_dir=run_dir,
+                exports_dir=exports_dir,
+                mode_name="marathon",
+                workers=3,
+                interval_minutes=30.0,
+                get_elapsed_fn=lambda: 600.0,
+                min_matches_for_niches=6,
+            )
+            self.assertTrue(ckpt.maybe_publish(force=True, status="异常中断 (可 --resume 续跑)"))
+            md_path = run_dir / "report.md"
+            html_path = run_dir / "report.html"
+            self.assertTrue(md_path.is_file() and md_path.stat().st_size > 100)
+            self.assertTrue(html_path.is_file() and html_path.stat().st_size > 100)
+            self.assertFalse((run_dir / "report.md.tmp").exists())
+            self.assertFalse((run_dir / "report.html.tmp").exists())
+            arch.close()
+
+    def test_export_fmf_retries_and_detects_steam_offline(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+
+        class MockSrv:
+            def __init__(self, fail_times: int) -> None:
+                self.fail_times = fail_times
+                self.calls = 0
+                self.DEFAULT = {
+                    "teams": [
+                        {
+                            "tactic_name": "",
+                            "mentality": 4,
+                            "instructions": {},
+                            "native_extra_team_bits": "0",
+                            "phases": [[], []],
+                        }
+                    ]
+                }
+
+            def validate_scenario(self, scenario):
+                return scenario
+
+            def export_fmf(self, payload):
+                self.calls += 1
+                if self.calls <= self.fail_times:
+                    raise ValueError("transient export failure")
+                return {
+                    "file_base64": base64.b64encode(b"MOCK_FMF_BYTES").decode("ascii"),
+                    "report": {"native_roundtrip_verified": True},
+                }
+
+        bridge = object.__new__(EngineBridge)
+        with tempfile.TemporaryDirectory() as tmp:
+            sleeps: list[float] = []
+            bridge._srv = MockSrv(fail_times=2)
+            out1 = Path(tmp) / "ok.fmf"
+            with patch("optimizer.engine_bridge.is_steam_running", return_value=True), patch(
+                "optimizer.engine_bridge.time.sleep", side_effect=lambda s: sleeps.append(s)
+            ):
+                rep = bridge.export_fmf(seed_g, out1, "TransientOk", retries=2, retry_delay=0.1)
+            self.assertEqual(bridge._srv.calls, 3)
+            self.assertEqual(sleeps, [0.1, 0.1])
+            self.assertEqual(out1.read_bytes(), b"MOCK_FMF_BYTES")
+            self.assertTrue(rep["native_roundtrip_verified"])
+
+            sleeps2: list[float] = []
+            bridge._srv = MockSrv(fail_times=5)
+            out2 = Path(tmp) / "offline.fmf"
+            with patch("optimizer.engine_bridge.is_steam_running", return_value=False), patch(
+                "optimizer.engine_bridge.time.sleep", side_effect=lambda s: sleeps2.append(s)
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    bridge.export_fmf(seed_g, out2, "SteamOffline", retries=2, retry_delay=0.1)
+            self.assertIn("Steam", str(ctx.exception))
+            self.assertEqual(bridge._srv.calls, 1)
+            self.assertEqual(sleeps2, [])
+
+    def test_is_steam_running_handles_gbk_bytes(self) -> None:
+        if sys.platform != "win32":
+            self.assertTrue(is_steam_running())
+            return
+
+        class FakeCompleted:
+            def __init__(self, returncode: int, stdout: bytes) -> None:
+                self.returncode = returncode
+                self.stdout = stdout
+
+        gbk_absent = "信息: 没有运行的任务匹配指定标准。\r\n".encode("gbk")
+        gbk_present = b"steam.exe                    12345 Console                    1    120,000 K\r\n"
+        with patch("optimizer.engine_bridge.subprocess.run", return_value=FakeCompleted(0, gbk_absent)):
+            self.assertFalse(is_steam_running())
+        with patch("optimizer.engine_bridge.subprocess.run", return_value=FakeCompleted(0, gbk_present)):
+            self.assertTrue(is_steam_running())
+
+
+class TestPublicReportAndPublisher(unittest.TestCase):
+    def test_archive_read_only_mode(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "optimizer.db"
+            arch = OptimizerArchive(db_path)
+            gid = arch.register_genome(seed_g, "seed", 0)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 2, "goals_against": 1, "xg_for": 1.8, "xg_against": 1.0,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.52, "native_elapsed_s": 0.2,
+                }
+                for s in range(8)
+            ])
+            arch.set_meta("last_generation", 3)
+            arch.close()
+
+            ro = OptimizerArchive(db_path, read_only=True)
+            try:
+                self.assertEqual(len(ro.genomes), 1)
+                self.assertEqual(ro.total_matches(), 8)
+                niches = ro.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=6)
+                self.assertIn("underdog_overall", niches)
+                with self.assertRaises(sqlite3.OperationalError):
+                    ro.set_meta("should_fail", 1)
+            finally:
+                ro.close()
+
+    def test_publish_run_to_docs_sanitized_and_exports_fmf(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "runs" / "sample_run"
+            docs_dir = root / "docs"
+            (run_dir / "exports").mkdir(parents=True)
+            (docs_dir / "exports").mkdir(parents=True)
+
+            stale_fmf = docs_dir / "exports" / "old.fmf"
+            stale_fmf.write_bytes(b"OLD")
+
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            gid = arch.register_genome(seed_g, "seed", 0)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 2, "goals_against": 0, "xg_for": 1.9, "xg_against": 0.7,
+                    "shots_for": 14, "shots_against": 6, "possession_for": 0.54, "native_elapsed_s": 0.2,
+                }
+                for s in range(8)
+            ])
+            arch.set_meta("elapsed_seconds", 100.0)
+            arch.close()
+
+            fmf_name = f"FM27_underdog_overall_test_{gid[:8]}.fmf"
+            (run_dir / "exports" / fmf_name).write_bytes(b"FAKE_FMF_DATA")
+
+            res = publish_run_to_docs(
+                run_dir,
+                docs_dir,
+                catalog_path=CATALOG_PATH,
+                repo_root=root,
+                git_push=False,
+                repo_url="https://github.com/example/fm27",
+                min_matches_override=6,
+            )
+            self.assertEqual(res["total_matches"], 8)
+            self.assertEqual(res["exported_fmf_count"], 1)
+            self.assertTrue((docs_dir / "index.html").is_file())
+            self.assertTrue((docs_dir / "report.md").is_file())
+            self.assertTrue((docs_dir / ".nojekyll").is_file())
+            self.assertFalse(stale_fmf.exists())
+            self.assertEqual((docs_dir / "exports" / fmf_name).read_bytes(), b"FAKE_FMF_DATA")
+
+            html_txt = (docs_dir / "index.html").read_text(encoding="utf8")
+            md_txt = (docs_dir / "report.md").read_text(encoding="utf8")
+            self.assertIn('name="viewport"', html_txt)
+            self.assertIn('href="exports/', html_txt)
+            self.assertIn("https://github.com/example/fm27", html_txt)
+            for content in (html_txt, md_txt):
+                self.assertNotIn(str(run_dir), content)
+                self.assertNotIn(str(docs_dir), content)
+                self.assertNotRegex(content, r"[A-Za-z]:\\")
+
+
+if __name__ == "__main__":
+    unittest.main()

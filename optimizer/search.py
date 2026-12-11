@@ -1,0 +1,1051 @@
+"""Three-phase MAP-Elites + Successive Halving + Multi-Round Coordinate Descent tactic optimizer."""
+from __future__ import annotations
+
+import argparse
+import ctypes
+from dataclasses import dataclass
+from pathlib import Path
+import random
+import sys
+import time
+from typing import Any, Callable, Sequence
+
+from optimizer.archive import (
+    MULTI_TIER_NICHES,
+    PRIMARY_UNDERDOG_NICHES,
+    NicheSpec,
+    OptimizerArchive,
+)
+from optimizer.engine_bridge import DEFAULT_GAME_ROOT, DEFAULT_OPTIMIZER_ROOT, EngineBridge, is_steam_running
+from optimizer.genome import (
+    TacticGenome,
+    build_initial_seeds,
+    crossover,
+    generate_refinement_neighbors,
+    mutate,
+)
+from optimizer.report import generate_reports
+from optimizer.scoring import paired_comparison, screening_score
+from optimizer.squads_and_opponents import OpponentPreset
+
+
+@dataclass(frozen=True)
+class ModeConfig:
+    """Budget and schedule parameters for a search mode."""
+
+    name: str
+    stage1_matches: int
+    stage2_matches: int
+    stage2b_matches: int
+    evolve_gens: int  # 0 = unlimited until budget exhausted or Ctrl+C
+    gen_offspring: int
+    refine_niches: int
+    refine_rounds: int
+    refine_max_neighbors: int
+    refine_screen_matches: int
+    refine_confirm_matches: int
+    final_per_tier: int
+    default_max_hours: float  # <= 0 means unlimited
+    default_max_matches: int  # <= 0 means unlimited
+    marathon_cycle_gens: int
+    random_immigrants_per_gen: int
+    default_report_interval_min: float
+
+
+MODE_PRESETS: dict[str, ModeConfig] = {
+    "smoke": ModeConfig(
+        name="smoke",
+        stage1_matches=6,
+        stage2_matches=12,
+        stage2b_matches=12,
+        evolve_gens=1,
+        gen_offspring=4,
+        refine_niches=1,
+        refine_rounds=1,
+        refine_max_neighbors=4,
+        refine_screen_matches=6,
+        refine_confirm_matches=12,
+        final_per_tier=12,
+        default_max_hours=0.5,
+        default_max_matches=500,
+        marathon_cycle_gens=1,
+        random_immigrants_per_gen=0,
+        default_report_interval_min=0.0,
+    ),
+    "quick": ModeConfig(
+        name="quick",
+        stage1_matches=24,
+        stage2_matches=96,
+        stage2b_matches=96,
+        evolve_gens=4,
+        gen_offspring=12,
+        refine_niches=3,
+        refine_rounds=2,
+        refine_max_neighbors=24,
+        refine_screen_matches=24,
+        refine_confirm_matches=48,
+        final_per_tier=144,
+        default_max_hours=1.5,
+        default_max_matches=6000,
+        marathon_cycle_gens=4,
+        random_immigrants_per_gen=2,
+        default_report_interval_min=15.0,
+    ),
+    "full": ModeConfig(
+        name="full",
+        stage1_matches=24,
+        stage2_matches=96,
+        stage2b_matches=240,
+        evolve_gens=40,
+        gen_offspring=16,
+        refine_niches=5,
+        refine_rounds=4,
+        refine_max_neighbors=48,
+        refine_screen_matches=24,
+        refine_confirm_matches=72,
+        final_per_tier=480,
+        default_max_hours=4.0,
+        default_max_matches=30000,
+        marathon_cycle_gens=8,
+        random_immigrants_per_gen=2,
+        default_report_interval_min=30.0,
+    ),
+    "marathon": ModeConfig(
+        name="marathon",
+        stage1_matches=24,
+        stage2_matches=96,
+        stage2b_matches=240,
+        evolve_gens=0,
+        gen_offspring=16,
+        refine_niches=5,
+        refine_rounds=3,
+        refine_max_neighbors=48,
+        refine_screen_matches=24,
+        refine_confirm_matches=72,
+        final_per_tier=480,
+        default_max_hours=0.0,
+        default_max_matches=0,
+        marathon_cycle_gens=5,
+        random_immigrants_per_gen=2,
+        default_report_interval_min=30.0,
+    ),
+}
+
+
+PRIORITY_WINDOWS_FLAGS: dict[str, int] = {
+    "low": 0x00000040,
+    "below_normal": 0x00004000,
+    "normal": 0x00000020,
+}
+
+
+def apply_process_priority(priority: str) -> str:
+    """Set OS scheduling priority for this process (and inherited child engine processes)."""
+    norm = str(priority).strip().lower()
+    if norm not in PRIORITY_WINDOWS_FLAGS:
+        raise ValueError(f"Unsupported process priority: {priority!r}")
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetPriorityClass.restype = wintypes.BOOL
+        handle = kernel32.GetCurrentProcess()
+        if not kernel32.SetPriorityClass(handle, PRIORITY_WINDOWS_FLAGS[norm]):
+            raise ctypes.WinError(ctypes.get_last_error())
+    return norm
+
+
+def disable_console_quick_edit() -> bool:
+    """Disable Windows console QuickEdit mode on stdin so accidental clicks cannot pause stdout."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+        kernel32.GetStdHandle.restype = wintypes.HANDLE
+        kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetConsoleMode.restype = wintypes.BOOL
+        kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel32.SetConsoleMode.restype = wintypes.BOOL
+
+        handle = kernel32.GetStdHandle(wintypes.DWORD(-10))
+        if not handle or handle == ctypes.c_void_p(-1).value:
+            return False
+        mode = wintypes.DWORD(0)
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        new_mode = (mode.value & ~0x0040) | 0x0080
+        return bool(kernel32.SetConsoleMode(handle, new_mode))
+    except Exception:
+        return False
+
+
+def is_budget_exhausted(
+    elapsed_seconds: float,
+    total_matches: int,
+    max_hours: float,
+    max_matches: int,
+    reserve_fraction: float = 1.0,
+) -> bool:
+    """Return True if any positive hour or match budget has been reached; <= 0 means unlimited."""
+    if max_hours > 0 and (elapsed_seconds / 3600.0) >= max_hours * reserve_fraction:
+        return True
+    if max_matches > 0 and total_matches >= int(max_matches * reserve_fraction):
+        return True
+    return False
+
+
+def build_schedule(
+    opponents: Sequence[OpponentPreset],
+    tier: str,
+    count: int,
+    base_seed: int = 100000,
+) -> list[dict[str, Any]]:
+    """Create a deterministic balanced Home/Away schedule cycling cleanly over all opponents."""
+    slots: list[dict[str, Any]] = []
+    round_idx = 0
+    while len(slots) < count:
+        for opp_i, opp in enumerate(opponents):
+            if len(slots) >= count:
+                break
+            venue = "H" if (opp_i + round_idx) % 2 == 0 else "A"
+            seed = base_seed + (round_idx // 2) * 1000 + opp_i * 10 + (0 if round_idx % 2 == 0 else 1)
+            slots.append(
+                {
+                    "tier": tier,
+                    "opponent_id": opp.opponent_id,
+                    "opponent_formation": opp.formation_group,
+                    "venue": venue,
+                    "seed": seed,
+                }
+            )
+        round_idx += 1
+    return slots
+
+
+def _missing_jobs(
+    archive: OptimizerArchive,
+    genome_ids: Sequence[str],
+    schedule: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    jobs: list[dict[str, Any]] = []
+    for gid in genome_ids:
+        existing = archive.match_keys_for(gid)
+        for slot in schedule:
+            key = (slot["tier"], slot["opponent_id"], slot["venue"], int(slot["seed"]))
+            if key not in existing:
+                jobs.append({"genome_id": gid, **slot})
+    return jobs
+
+
+def _evaluate_missing(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents_by_id: dict[str, OpponentPreset],
+    genome_ids: Sequence[str],
+    schedule: Sequence[dict[str, Any]],
+    work_dir: Path,
+    label: str,
+    cooldown_seconds: float = 0.0,
+) -> int:
+    jobs = _missing_jobs(archive, genome_ids, schedule)
+    if not jobs:
+        return 0
+    cooldown = max(0.0, float(cooldown_seconds or 0.0))
+    if cooldown <= 0.0:
+        t0 = time.perf_counter()
+        print(f"[{label}] 正在运行 {len(jobs)} 场原生比赛 (覆盖 {len(genome_ids)} 套战术)...", flush=True)
+        rows = bridge.evaluate_jobs(jobs, archive.genomes, opponents_by_id, work_dir, cleanup_logs=True)
+        archive.record_matches(rows)
+        dt = time.perf_counter() - t0
+        print(f"[{label}] 完成 {len(rows)} 场，耗时 {dt:.1f}s ({len(rows)/max(0.1,dt):.2f} 场/秒)", flush=True)
+        return len(rows)
+
+    chunk_size = max(int(getattr(bridge, "workers", 2)) * 16, 48)
+    total_recorded = 0
+    total_chunks = (len(jobs) + chunk_size - 1) // chunk_size
+    t_all = time.perf_counter()
+    print(
+        f"[{label}] 正在分 {total_chunks} 批运行 {len(jobs)} 场原生比赛 "
+        f"(每批最多 {chunk_size} 场, 批间冷却 {cooldown:.1f}s, 覆盖 {len(genome_ids)} 套战术)...",
+        flush=True,
+    )
+    for idx in range(0, len(jobs), chunk_size):
+        chunk = jobs[idx : idx + chunk_size]
+        chunk_no = (idx // chunk_size) + 1
+        t0 = time.perf_counter()
+        rows = bridge.evaluate_jobs(chunk, archive.genomes, opponents_by_id, work_dir, cleanup_logs=True)
+        archive.record_matches(rows)
+        total_recorded += len(rows)
+        dt = time.perf_counter() - t0
+        print(
+            f"[{label} {chunk_no}/{total_chunks}] 完成 {len(rows)} 场 ({dt:.1f}s), "
+            f"冷却 {cooldown:.1f}s...",
+            flush=True,
+        )
+        time.sleep(cooldown)
+    dt_all = time.perf_counter() - t_all
+    print(f"[{label}] 分批全部完成 {total_recorded} 场，总耗时 {dt_all:.1f}s", flush=True)
+    return total_recorded
+
+
+def _rank_gids(archive: OptimizerArchive, gids: Sequence[str], tier: str = "underdog") -> list[str]:
+    return sorted(gids, key=lambda gid: screening_score(archive.stats_for(gid, tier)), reverse=True)
+
+
+def _export_champions(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    exports_dir: Path,
+    exported_cache: dict[str, Path] | None = None,
+    min_matches_override: int | None = None,
+    *,
+    tolerant: bool = False,
+) -> dict[str, Path]:
+    niches = archive.compute_niches(
+        PRIMARY_UNDERDOG_NICHES + MULTI_TIER_NICHES,
+        min_matches_override=min_matches_override,
+    )
+    exported: dict[str, Path] = {}
+    cache = exported_cache if exported_cache is not None else {}
+    for niche_key, (gid, _, _) in niches.items():
+        if gid in exported:
+            continue
+        if gid in cache and cache[gid].is_file():
+            exported[gid] = cache[gid]
+            continue
+        genome = archive.genomes[gid]
+        safe_shape = genome.shape_label.replace(" -> ", "_to_").replace(" ", "")
+        filename = f"FM27_{niche_key}_{safe_shape}_{gid[:8]}.fmf"
+        out_path = exports_dir / filename
+        if not out_path.is_file():
+            try:
+                bridge.export_fmf(genome, out_path, f"FM27 {niche_key} {safe_shape}")
+            except Exception as exc:
+                if not tolerant:
+                    raise
+                print(
+                    f"[Export] 警告: 导出 {filename} 失败 ({exc})，本次将跳过该 .fmf 并继续生成报告",
+                    flush=True,
+                )
+                continue
+        cache[gid] = out_path
+        exported[gid] = out_path
+    return exported
+
+
+class LiveCheckpointer:
+    """Periodic atomic exporter that caches unchanged .fmf files and refreshes live reports."""
+
+    def __init__(
+        self,
+        bridge: EngineBridge,
+        archive: OptimizerArchive,
+        run_dir: Path,
+        exports_dir: Path,
+        mode_name: str,
+        workers: int,
+        interval_minutes: float,
+        get_elapsed_fn: Callable[[], float],
+        min_matches_for_niches: int = 8,
+        publish_docs: bool = False,
+        git_push: bool = False,
+        docs_dir: Path | None = None,
+        repo_root: Path | None = None,
+    ) -> None:
+        self.bridge = bridge
+        self.archive = archive
+        self.run_dir = Path(run_dir)
+        self.exports_dir = Path(exports_dir)
+        self.mode_name = mode_name
+        self.workers = workers
+        self.interval_sec = max(0.0, float(interval_minutes) * 60.0)
+        self.get_elapsed_fn = get_elapsed_fn
+        self.min_matches_for_niches = min_matches_for_niches
+        self.publish_docs = bool(publish_docs or git_push)
+        self.git_push = bool(git_push)
+        self.repo_root = Path(repo_root) if repo_root else self.run_dir.parent.parent
+        self.docs_dir = Path(docs_dir) if docs_dir else (self.repo_root / "docs")
+        self.exported_cache: dict[str, Path] = {}
+        self.last_export_ts = time.monotonic()
+        self.cycle = int(archive.get_meta("last_cycle", 0))
+        self.generation = int(archive.get_meta("last_generation", 0))
+
+    def maybe_publish(self, *, force: bool = False, status: str = "运行中 (Live)") -> bool:
+        now = time.monotonic()
+        if not force:
+            if self.interval_sec <= 0.0 or (now - self.last_export_ts) < self.interval_sec:
+                return False
+
+        exported = _export_champions(
+            self.bridge,
+            self.archive,
+            self.exports_dir,
+            exported_cache=self.exported_cache,
+            min_matches_override=self.min_matches_for_niches,
+            tolerant=True,
+        )
+        total_elapsed = float(self.get_elapsed_fn())
+        run_summary = {
+            "status": status,
+            "mode": self.mode_name,
+            "workers": self.workers,
+            "cycle": self.cycle,
+            "generation": self.generation,
+            "elapsed_seconds": round(total_elapsed, 2),
+            "total_matches": self.archive.total_matches(),
+            "total_genomes": len(self.archive.genomes),
+        }
+        self.archive.set_meta("elapsed_seconds", total_elapsed)
+        self.archive.set_meta("run_summary", run_summary)
+        generate_reports(self.archive, self.bridge.domain, self.run_dir, exported, run_summary)
+        self.last_export_ts = now
+
+        niches = self.archive.compute_niches(
+            PRIMARY_UNDERDOG_NICHES,
+            min_matches_override=self.min_matches_for_niches,
+        )
+        leader = niches.get("underdog_overall")
+        if leader:
+            lgid, _, lst = leader
+            lshape = self.archive.genomes[lgid].shape_label
+            leader_msg = f"弱队榜首 {lshape} ({lgid[:8]}) PPG={lst.ppg:.2f} xPts={lst.xpts:.2f}"
+        else:
+            leader_msg = "暂无弱队榜首"
+        print(
+            f"[LiveCheckpoint] {status} | 第{self.cycle}轮/第{self.generation}代 | "
+            f"累计 {self.archive.total_matches()} 场 / {len(self.archive.genomes)} 套 | "
+            f"{leader_msg} | 已刷新 report.html",
+            flush=True,
+        )
+        if self.publish_docs:
+            try:
+                from optimizer.publisher import publish_run_to_docs
+
+                cat_path = self.repo_root / "vendor" / "fm-tactics-lab" / "private" / "catalog.json"
+                pub = publish_run_to_docs(
+                    self.run_dir,
+                    self.docs_dir,
+                    catalog_path=cat_path,
+                    repo_root=self.repo_root,
+                    git_push=self.git_push,
+                    min_matches_override=self.min_matches_for_niches,
+                )
+                extra = f" | {pub['git_message']}" if pub.get("git_message") else ""
+                print(f"[DocsSync] 已更新公开看板 {pub['html_path']}{extra}", flush=True)
+            except Exception as exc:
+                print(f"[DocsSync] 警告: 同步公开看板失败 ({exc})，不影响本地寻优继续运行", flush=True)
+        return True
+
+
+def _run_evolution_generation(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents_by_id: dict[str, OpponentPreset],
+    gen: int,
+    offspring_count: int,
+    immigrants_count: int,
+    sched_s1: list[dict[str, Any]],
+    sched_s2: list[dict[str, Any]],
+    sched_s2b: list[dict[str, Any]],
+    work_dir: Path,
+    rng: random.Random,
+    stage1_min_matches: int,
+    allow_s2b: bool,
+    cooldown_seconds: float = 0.0,
+) -> None:
+    """Run one MAP-Elites generation with random immigrants and Successive Halving."""
+    niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
+    elite_gids = list(dict.fromkeys([v[0] for v in niches.values()] + _rank_gids(archive, list(archive.genomes))[:6]))
+    all_gids = list(archive.genomes.keys())
+
+    offspring: list[TacticGenome] = []
+    attempts = 0
+    target_immigrants = min(immigrants_count, offspring_count)
+    while len(offspring) < offspring_count and attempts < offspring_count * 8:
+        attempts += 1
+        if len(offspring) < target_immigrants and all_gids:
+            # Random immigrant: multi-step perturbation to avoid long-run stagnation
+            base = archive.genomes[rng.choice(all_gids)]
+            child = mutate(base, bridge.domain, rng, mode="macro_shape")
+            child = mutate(child, bridge.domain, rng, mode="ti_tweak")
+            child = mutate(child, bridge.domain, rng, mode="role_swap")
+        elif rng.random() < 0.35 and len(elite_gids) >= 2:
+            pa, pb = rng.sample(elite_gids, 2)
+            child = crossover(archive.genomes[pa], archive.genomes[pb], bridge.domain, rng)
+            child = mutate(child, bridge.domain, rng)
+        else:
+            parent = archive.genomes[rng.choice(elite_gids)]
+            child = mutate(parent, bridge.domain, rng)
+
+        if child.genome_id not in archive.genomes and all(c.genome_id != child.genome_id for c in offspring):
+            offspring.append(child)
+
+    if not offspring:
+        return
+
+    off_gids = [archive.register_genome(g, origin=f"evo_gen{gen}", generation=gen) for g in offspring]
+    _evaluate_missing(
+        bridge,
+        archive,
+        opponents_by_id,
+        off_gids,
+        sched_s1,
+        work_dir,
+        f"Phase2-G{gen}-S1",
+        cooldown_seconds=cooldown_seconds,
+    )
+
+    ranked_off = _rank_gids(archive, off_gids)
+    cutoff_idx = min(len(elite_gids) - 1, 3)
+    baseline_cutoff = screening_score(archive.stats_for(elite_gids[cutoff_idx], "underdog"))
+    promising = [
+        gid for gid in ranked_off[: max(2, len(ranked_off) // 3)]
+        if screening_score(archive.stats_for(gid, "underdog")) >= baseline_cutoff - 0.12
+    ]
+    if not promising:
+        promising = ranked_off[:2]
+    _evaluate_missing(
+        bridge,
+        archive,
+        opponents_by_id,
+        promising,
+        sched_s2,
+        work_dir,
+        f"Phase2-G{gen}-S2",
+        cooldown_seconds=cooldown_seconds,
+    )
+    if allow_s2b and len(sched_s2b) > len(sched_s2):
+        top_p = _rank_gids(archive, promising)[: max(1, len(promising) // 2)]
+        _evaluate_missing(
+            bridge,
+            archive,
+            opponents_by_id,
+            top_p,
+            sched_s2b,
+            work_dir,
+            f"Phase2-G{gen}-S2b",
+            cooldown_seconds=cooldown_seconds,
+        )
+
+
+def run_multi_round_refinement(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents: Sequence[OpponentPreset],
+    opponents_by_id: dict[str, OpponentPreset],
+    niches_to_refine: Sequence[NicheSpec],
+    cfg: ModeConfig,
+    work_dir: Path,
+    rng: random.Random,
+    cycle_idx: int,
+    budget_fn: Callable[[], bool],
+    checkpoint_fn: Callable[[], None],
+    stage1_min_matches: int,
+    eff_screen_matches: int | None = None,
+    eff_confirm_matches: int | None = None,
+    eff_max_neighbors: int | None = None,
+    cooldown_seconds: float = 0.0,
+) -> int:
+    """Run multi-round Coordinate Descent per niche with fresh paired CRN seeds each round."""
+    screen_n = eff_screen_matches if eff_screen_matches is not None else cfg.refine_screen_matches
+    confirm_n = eff_confirm_matches if eff_confirm_matches is not None else cfg.refine_confirm_matches
+    max_nbrs = eff_max_neighbors if eff_max_neighbors is not None else cfg.refine_max_neighbors
+
+    niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
+    refined_gids: set[str] = set()
+    accepted_count = 0
+
+    for spec in niches_to_refine:
+        if budget_fn() or spec.key not in niches:
+            break
+        cur_gid = niches[spec.key][0]
+        if cur_gid in refined_gids:
+            continue
+        refined_gids.add(cur_gid)
+
+        preserve_b4 = spec.key == "underdog_back4_practical"
+        max_tc = 22 if spec.key == "underdog_low_complexity" else None
+
+        for rnd in range(1, cfg.refine_rounds + 1):
+            if budget_fn():
+                break
+            cur_genome = archive.genomes[cur_gid]
+            neighbors = generate_refinement_neighbors(
+                cur_genome,
+                bridge.domain,
+                preserve_back4_practical=preserve_b4,
+                max_team_complexity=max_tc,
+            )
+            if not neighbors:
+                break
+            rng.shuffle(neighbors)
+            neighbors = neighbors[:max_nbrs]
+
+            screen_base = 200000 + cycle_idx * 50000 + rnd * 5000
+            confirm_base = 300000 + cycle_idx * 50000 + rnd * 5000
+            sched_screen = build_schedule(opponents, "underdog", screen_n, base_seed=screen_base)
+            sched_confirm = build_schedule(opponents, "underdog", confirm_n, base_seed=confirm_base)
+
+            cand_map: list[tuple[str, str]] = []
+            for label, ng in neighbors:
+                ngid = archive.register_genome(ng, origin=f"refine_{spec.key}_c{cycle_idx}r{rnd}", generation=900 + cycle_idx)
+                cand_map.append((label, ngid))
+
+            screen_gids = [cur_gid] + [gid for _, gid in cand_map]
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                screen_gids,
+                sched_screen,
+                work_dir,
+                f"Refine-{spec.key}-C{cycle_idx}R{rnd}",
+                cooldown_seconds=cooldown_seconds,
+            )
+
+            screen_seeds = {s["seed"] for s in sched_screen}
+            base_rows = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in screen_seeds]
+            winners: list[tuple[float, str, str]] = []
+            for label, ngid in cand_map:
+                cand_rows = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in screen_seeds]
+                cmp = paired_comparison(base_rows, cand_rows)
+                if cmp.delta_xpts > 0.02 and (cmp.t_stat_xpts >= 1.2 or cfg.name == "smoke"):
+                    winners.append((cmp.delta_xpts, label, ngid))
+
+            winners.sort(reverse=True)
+            if not winners or budget_fn():
+                print(f"[Refine-{spec.key} C{cycle_idx}R{rnd}] 未发现稳定更优邻域，停止本位置后续精修", flush=True)
+                break
+
+            shortlist = [cur_gid] + [gid for _, _, gid in winners[:3]]
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                shortlist,
+                sched_confirm,
+                work_dir,
+                f"Refine-{spec.key}-C{cycle_idx}R{rnd}-Confirm",
+                cooldown_seconds=cooldown_seconds,
+            )
+            confirm_seeds = {s["seed"] for s in sched_confirm}
+            base_conf = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in confirm_seeds]
+            best_conf_gid = cur_gid
+            best_conf_delta = 0.015
+            best_conf_t = 0.0
+            for _, label, ngid in winners[:3]:
+                cand_conf = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in confirm_seeds]
+                cmp_c = paired_comparison(base_conf, cand_conf)
+                if cmp_c.delta_xpts > best_conf_delta and (cmp_c.t_stat_xpts >= 1.5 or cfg.name == "smoke"):
+                    best_conf_delta = cmp_c.delta_xpts
+                    best_conf_t = cmp_c.t_stat_xpts
+                    best_conf_gid = ngid
+
+            if best_conf_gid != cur_gid:
+                cur_gid = best_conf_gid
+                refined_gids.add(cur_gid)
+                accepted_count += 1
+                print(
+                    f"[Refine-{spec.key} C{cycle_idx}R{rnd}] 接受改进 {cur_gid[:8]} "
+                    f"(+{best_conf_delta:.3f} xPts, t={best_conf_t:.2f})",
+                    flush=True,
+                )
+                checkpoint_fn()
+            else:
+                print(f"[Refine-{spec.key} C{cycle_idx}R{rnd}] 复测未通过显著性阈值，停止本位置精修", flush=True)
+                break
+
+    return accepted_count
+
+
+def run_optimization(args: argparse.Namespace) -> Path:
+    """Execute or resume a full multi-scenario optimization run."""
+    optimizer_root = Path(args.optimizer_root).resolve()
+    game_root = Path(args.game_root).resolve()
+    cfg = MODE_PRESETS[args.mode]
+    max_hours = args.hours if args.hours is not None else cfg.default_max_hours
+    max_matches = args.max_matches if args.max_matches is not None else cfg.default_max_matches
+    report_interval_min = (
+        args.report_interval_minutes if args.report_interval_minutes is not None else cfg.default_report_interval_min
+    )
+
+    if args.resume:
+        run_dir = Path(args.resume).resolve()
+    else:
+        run_name = args.run_name or f"{cfg.name}_{time.strftime('%Y%m%d_%H%M%S')}"
+        run_dir = optimizer_root / "runs" / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = run_dir / "tmp"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    exports_dir = run_dir / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+
+    db_path = run_dir / "optimizer.db"
+    archive = OptimizerArchive(db_path)
+
+    applied_priority = apply_process_priority(getattr(args, "priority", "low"))
+    quick_edit_disabled = disable_console_quick_edit()
+    cooldown_sec = max(0.0, float(getattr(args, "cooldown_seconds", 0.0) or 0.0))
+
+    bridge = EngineBridge(game_root=game_root, optimizer_root=optimizer_root, workers=args.workers)
+    opponents = bridge.load_or_build_opponent_pool()
+    opponents_by_id = {o.opponent_id: o for o in opponents}
+
+    if args.export_only:
+        exported = _export_champions(bridge, archive, exports_dir, tolerant=True)
+        summary = archive.get_meta("run_summary")
+        if not isinstance(summary, dict):
+            summary = {
+                "status": "已导出",
+                "mode": cfg.name,
+                "workers": args.workers,
+                "cycle": int(archive.get_meta("last_cycle", 0)),
+                "generation": int(archive.get_meta("last_generation", 0)),
+                "elapsed_seconds": round(float(archive.get_meta("elapsed_seconds", 0.0)), 2),
+                "total_matches": archive.total_matches(),
+                "total_genomes": len(archive.genomes),
+            }
+        md_path, html_path = generate_reports(archive, bridge.domain, run_dir, exported, summary)
+        print(f"已重新生成报告: {md_path} / {html_path}")
+        archive.close()
+        return run_dir
+
+    if not is_steam_running():
+        archive.close()
+        msg = "检测到 Steam 客户端未运行！FM27 原生引擎需要 Steam 保持在线登录，请先打开并登录 Steam 后再运行。"
+        print(f"[Error] {msg}", flush=True)
+        raise RuntimeError(msg)
+
+    print(
+        f"[Config] workers={args.workers} | priority={applied_priority} | "
+        f"cooldown={cooldown_sec:.1f}s | quick_edit={'off' if quick_edit_disabled else 'unchanged'}",
+        flush=True,
+    )
+
+    run_started = time.monotonic()
+    prev_elapsed = float(archive.get_meta("elapsed_seconds", 0.0))
+
+    def current_elapsed() -> float:
+        return prev_elapsed + (time.monotonic() - run_started)
+
+    def budget_exhausted(reserve_fraction: float = 1.0) -> bool:
+        return is_budget_exhausted(current_elapsed(), archive.total_matches(), max_hours, max_matches, reserve_fraction)
+
+    # Adapt initial stage sizes cleanly if user gave a tiny --max-matches cap (e.g., 160 in marathon_verify)
+    tight_budget = max_matches > 0 and max_matches <= 400
+    eff_s1 = 6 if tight_budget else cfg.stage1_matches
+    eff_s2 = 12 if tight_budget else cfg.stage2_matches
+    eff_s2b = 12 if tight_budget else cfg.stage2b_matches
+    eff_offspring = 4 if tight_budget else cfg.gen_offspring
+    eff_ref_nbrs = 4 if tight_budget else cfg.refine_max_neighbors
+    eff_ref_screen = 6 if tight_budget else cfg.refine_screen_matches
+    eff_ref_confirm = 12 if tight_budget else cfg.refine_confirm_matches
+    eff_final_tier = 12 if tight_budget else cfg.final_per_tier
+
+    checkpointer = LiveCheckpointer(
+        bridge=bridge,
+        archive=archive,
+        run_dir=run_dir,
+        exports_dir=exports_dir,
+        mode_name=cfg.name,
+        workers=args.workers,
+        interval_minutes=report_interval_min,
+        get_elapsed_fn=current_elapsed,
+        min_matches_for_niches=eff_s1,
+        publish_docs=bool(getattr(args, "publish_docs", False) or getattr(args, "git_push", False)),
+        git_push=bool(getattr(args, "git_push", False)),
+        docs_dir=optimizer_root / "docs",
+        repo_root=optimizer_root,
+    )
+
+    try:
+        # ---------------- PHASE 1: SEED SCREENING ----------------
+        seeds = build_initial_seeds(bridge.domain, seed_rng=args.seed)
+        if cfg.name == "smoke" or tight_budget:
+            picked_indices = [0, 5, 6, 9, 10, 11]
+            seeds = [seeds[i] for i in picked_indices if i < len(seeds)]
+
+        seed_gids = [archive.register_genome(g, origin="seed", generation=0) for g in seeds]
+        sched_s1 = build_schedule(opponents, "underdog", eff_s1, base_seed=100000)
+        sched_s2 = build_schedule(opponents, "underdog", eff_s2, base_seed=100000)
+        sched_s2b = build_schedule(opponents, "underdog", eff_s2b, base_seed=100000)
+
+        _evaluate_missing(
+            bridge,
+            archive,
+            opponents_by_id,
+            seed_gids,
+            sched_s1,
+            work_dir,
+            "Phase1-S1",
+            cooldown_seconds=cooldown_sec,
+        )
+        ranked_s1 = _rank_gids(archive, seed_gids)
+        top_k_s2 = max(2, len(ranked_s1) // 3)
+        adv_s2 = ranked_s1[:top_k_s2]
+        for gid in ranked_s1:
+            g = archive.genomes[gid]
+            if gid not in adv_s2 and g.oop_defenders_count == 4 and g.phase_shift_count <= 4:
+                adv_s2.append(gid)
+                break
+        for gid in ranked_s1:
+            g = archive.genomes[gid]
+            if gid not in adv_s2 and g.complexity().team_raw <= 22:
+                adv_s2.append(gid)
+                break
+
+        if not budget_exhausted(0.85):
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                adv_s2,
+                sched_s2,
+                work_dir,
+                "Phase1-S2",
+                cooldown_seconds=cooldown_sec,
+            )
+        if eff_s2b > eff_s2 and not budget_exhausted(0.75):
+            adv_s2b = _rank_gids(archive, adv_s2)[: max(2, len(adv_s2) // 2)]
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                adv_s2b,
+                sched_s2b,
+                work_dir,
+                "Phase1-S2b",
+                cooldown_seconds=cooldown_sec,
+            )
+
+        archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=eff_s1)
+        checkpointer.maybe_publish(force=False)
+
+        if cfg.name == "marathon":
+            # ---------------- MARATHON CYCLIC ENGINE ----------------
+            cycle_idx = int(archive.get_meta("last_cycle", 0))
+            gen_idx = int(archive.get_meta("last_generation", 0))
+            while not budget_exhausted(0.95):
+                cycle_idx += 1
+                checkpointer.cycle = cycle_idx
+                print(f"\n=== Marathon 第 {cycle_idx} 轮启动 ===", flush=True)
+
+                for _ in range(cfg.marathon_cycle_gens):
+                    if budget_exhausted(0.90):
+                        break
+                    gen_idx += 1
+                    checkpointer.generation = gen_idx
+                    gen_rng = random.Random(args.seed + gen_idx * 7919)
+                    _run_evolution_generation(
+                        bridge=bridge,
+                        archive=archive,
+                        opponents_by_id=opponents_by_id,
+                        gen=gen_idx,
+                        offspring_count=eff_offspring,
+                        immigrants_count=cfg.random_immigrants_per_gen,
+                        sched_s1=sched_s1,
+                        sched_s2=sched_s2,
+                        sched_s2b=sched_s2b,
+                        work_dir=work_dir,
+                        rng=gen_rng,
+                        stage1_min_matches=eff_s1,
+                        allow_s2b=not budget_exhausted(0.85),
+                        cooldown_seconds=cooldown_sec,
+                    )
+                    archive.set_meta("last_generation", gen_idx)
+                    checkpointer.maybe_publish(force=False)
+
+                if not budget_exhausted(0.92):
+                    ref_rng = random.Random(args.seed + cycle_idx * 104729)
+                    run_multi_round_refinement(
+                        bridge=bridge,
+                        archive=archive,
+                        opponents=opponents,
+                        opponents_by_id=opponents_by_id,
+                        niches_to_refine=list(PRIMARY_UNDERDOG_NICHES)[: cfg.refine_niches],
+                        cfg=cfg,
+                        work_dir=work_dir,
+                        rng=ref_rng,
+                        cycle_idx=cycle_idx,
+                        budget_fn=lambda: budget_exhausted(0.95),
+                        checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
+                        stage1_min_matches=eff_s1,
+                        eff_screen_matches=eff_ref_screen,
+                        eff_confirm_matches=eff_ref_confirm,
+                        eff_max_neighbors=eff_ref_nbrs,
+                        cooldown_seconds=cooldown_sec,
+                    )
+
+                # Incremental multi-tier snapshot for current champions so live report always shows all 3 tiers
+                if not budget_exhausted(0.98):
+                    cur_niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=eff_s1)
+                    snap_gids = list(dict.fromkeys(v[0] for v in cur_niches.values()))
+                    snap_count = 12 if tight_budget else 48
+                    for tier, base_s in (("even", 600000), ("favourite", 700000)):
+                        if budget_exhausted(0.99):
+                            break
+                        sched_snap = build_schedule(opponents, tier, snap_count, base_seed=base_s)
+                        _evaluate_missing(
+                            bridge,
+                            archive,
+                            opponents_by_id,
+                            snap_gids,
+                            sched_snap,
+                            work_dir,
+                            f"Cycle{cycle_idx}-{tier}",
+                            cooldown_seconds=cooldown_sec,
+                        )
+
+                archive.set_meta("last_cycle", cycle_idx)
+                checkpointer.maybe_publish(force=True)
+        else:
+            # ---------------- STANDARD FINITE MODE (smoke / quick / full) ----------------
+            gen_start = int(archive.get_meta("last_generation", 0))
+            for gen in range(gen_start + 1, cfg.evolve_gens + 1):
+                if budget_exhausted(0.65):
+                    print("[Phase2] 达到进化预算上限（65%），提前转入精修与终审。", flush=True)
+                    break
+                checkpointer.generation = gen
+                gen_rng = random.Random(args.seed + gen * 7919)
+                _run_evolution_generation(
+                    bridge=bridge,
+                    archive=archive,
+                    opponents_by_id=opponents_by_id,
+                    gen=gen,
+                    offspring_count=eff_offspring,
+                    immigrants_count=cfg.random_immigrants_per_gen,
+                    sched_s1=sched_s1,
+                    sched_s2=sched_s2,
+                    sched_s2b=sched_s2b,
+                    work_dir=work_dir,
+                    rng=gen_rng,
+                    stage1_min_matches=eff_s1,
+                    allow_s2b=not budget_exhausted(0.65),
+                    cooldown_seconds=cooldown_sec,
+                )
+                archive.set_meta("last_generation", gen)
+                checkpointer.maybe_publish(force=False)
+
+            ref_rng = random.Random(args.seed + 99991)
+            run_multi_round_refinement(
+                bridge=bridge,
+                archive=archive,
+                opponents=opponents,
+                opponents_by_id=opponents_by_id,
+                niches_to_refine=list(PRIMARY_UNDERDOG_NICHES)[: cfg.refine_niches],
+                cfg=cfg,
+                work_dir=work_dir,
+                rng=ref_rng,
+                cycle_idx=0,
+                budget_fn=lambda: budget_exhausted(0.85),
+                checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
+                stage1_min_matches=eff_s1,
+                eff_screen_matches=eff_ref_screen,
+                eff_confirm_matches=eff_ref_confirm,
+                eff_max_neighbors=eff_ref_nbrs,
+                cooldown_seconds=cooldown_sec,
+            )
+
+        # ---------------- STAGE 3: MULTI-TIER VALIDATION & FINAL EXPORT ----------------
+        final_niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=eff_s1)
+        final_gids = list(dict.fromkeys(v[0] for v in final_niches.values()))
+        for gid in _rank_gids(archive, list(archive.genomes))[:3]:
+            if gid not in final_gids:
+                final_gids.append(gid)
+
+        for tier, base_s in (("underdog", 500000), ("even", 600000), ("favourite", 700000)):
+            if budget_exhausted(1.0) and (cfg.name == "marathon" or tier != "underdog"):
+                break
+            sched_tier = build_schedule(opponents, tier, eff_final_tier, base_seed=base_s)
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                final_gids,
+                sched_tier,
+                work_dir,
+                f"Final-{tier}",
+                cooldown_seconds=cooldown_sec,
+            )
+
+        checkpointer.maybe_publish(force=True, status="已完成")
+        print(
+            f"\n寻优完成！报告已生成:\n  - {run_dir / 'report.md'}\n  - {run_dir / 'report.html'}\n  - 导出战术目录: {exports_dir}",
+            flush=True,
+        )
+    except KeyboardInterrupt:
+        print("\n[中断] 收到 Ctrl+C，正在保存断点与最新报告/战术导出...", flush=True)
+        checkpointer.maybe_publish(force=True, status="已手动暂停 (可 --resume 续跑)")
+        print(f"已安全保存！恢复命令:\n  --mode {cfg.name} --resume \"{run_dir}\"", flush=True)
+    except Exception as exc:
+        print(f"\n[异常] 运行中断: {exc}，正在抢救保存当前报告...", flush=True)
+        try:
+            checkpointer.maybe_publish(force=True, status="异常中断 (可 --resume 续跑)")
+        except Exception as pub_exc:
+            print(f"[异常] 抢救导出报告失败: {pub_exc}", flush=True)
+        if not is_steam_running():
+            print(
+                "\n[Steam 掉线] 检测到 Steam 客户端已退出，请重新打开并登录 Steam 后使用 --resume 续跑！",
+                flush=True,
+            )
+        raise
+    finally:
+        archive.set_meta("elapsed_seconds", current_elapsed())
+        archive.close()
+
+    return run_dir
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="FM27 (27.2.0) 自动化多情境战术寻优程序")
+    parser.add_argument(
+        "--mode",
+        choices=tuple(MODE_PRESETS),
+        default="quick",
+        help="运行档位: smoke / quick / full / marathon",
+    )
+    parser.add_argument("--workers", type=int, default=3, help="原生比赛引擎并行路数 (轻载静音建议 2-3，全速建议 4-6)")
+    parser.add_argument(
+        "--priority",
+        choices=("low", "below_normal", "normal"),
+        default="low",
+        help="进程 CPU 优先级 (low 最低占用不卡系统 / below_normal / normal)",
+    )
+    parser.add_argument(
+        "--cooldown-seconds",
+        type=float,
+        default=0.0,
+        help="每小批比赛完成后的冷却停顿秒数 (例如 5.0 可进一步降噪降温)",
+    )
+    parser.add_argument("--hours", type=float, default=None, help="最大运行时长（小时）；0 表示无上限")
+    parser.add_argument("--max-matches", type=int, default=None, help="最大模拟总场次上限；0 表示无上限")
+    parser.add_argument(
+        "--report-interval-minutes",
+        type=float,
+        default=None,
+        help="定时刷新 report.md / report.html 与新冠军 .fmf 的周期（分钟）；0 表示仅在每轮结束及完成时导出",
+    )
+    parser.add_argument("--run-name", type=str, default=None, help="实验输出子目录名")
+    parser.add_argument("--resume", type=Path, default=None, help="从已有 runs/<name> 目录断点续跑")
+    parser.add_argument("--export-only", action="store_true", help="仅从已有断点重新导出 .fmf 与报告")
+    parser.add_argument("--publish-docs", action="store_true", help="每次刷新报告时同步脱敏网页与 .fmf 到 docs/")
+    parser.add_argument("--git-push", action="store_true", help="同步 docs/ 后自动提交并推送到 GitHub (含 --publish-docs)")
+    parser.add_argument("--seed", type=int, default=20261211, help="进化随机种子")
+    parser.add_argument("--game-root", type=Path, default=DEFAULT_GAME_ROOT, help="FM27 安装目录")
+    parser.add_argument("--optimizer-root", type=Path, default=DEFAULT_OPTIMIZER_ROOT, help="寻优程序工作根目录")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    run_optimization(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

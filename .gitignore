@@ -1,0 +1,35 @@
+# Local engine bridge, downloaded tools, runtime caches, and user experiment DBs
+vendor/
+downloads/
+cache/
+runs/
+.venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Native binaries, simulation dumps, and databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.exe
+*.dll
+*.pdb
+*.bin
+*.jsonl
+*.pkm
+*.tac
+*.tmp
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Always track GitHub Pages public showcase and champion .fmf files
+!docs/
+!docs/**
+!docs/exports/
+!docs/exports/*.fmf
