@@ -61,8 +61,8 @@ PINNED_TI_DEFAULTS: dict[int, int] = {
     32: 1466265977,
 }
 
-# High-value PIs highlighted during coordinate descent refinement
-REFINEMENT_PI_IDS: tuple[int, ...] = (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16)
+# High-value PIs highlighted during coordinate descent refinement (all 16 general PI groups)
+REFINEMENT_PI_IDS: tuple[int, ...] = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16)
 
 
 class CatalogDomain:
@@ -487,16 +487,16 @@ def build_initial_seeds(domain: CatalogDomain, seed_rng: int = 20261211) -> list
         [
             ("GK", "BallPlayingGoalkeeper", None),
             ("DCL", "BallPlayingCentreBack", None), ("DC", "BallPlayingCentreBack", None), ("DCR", "BallPlayingCentreBack", None),
-            ("DMC", "DefensiveMidfielder", {23: 23}),
-            ("ML", "Winger", {22: 22, 13: 13, 19: 19, 8: 8, 10: 10}), ("MC", "BoxToBoxMidfielder", {22: 22}), ("MR", "Winger", {22: 22, 13: 13, 19: 19, 8: 8, 10: 10}),
-            ("AML", "InsideForward", {19: 19, 40: 40}), ("ST", "CentreForward", {19: 19}), ("AMR", "InsideForward", {19: 19, 40: 40}),
+            ("DMC", "DefensiveMidfielder", {3: 23}),
+            ("ML", "Winger", {3: 22, 2: 13, 6: 19, 10: 8, 9: 10}), ("MC", "BoxToBoxMidfielder", {3: 22}), ("MR", "Winger", {3: 22, 2: 13, 6: 19, 10: 8, 9: 10}),
+            ("AML", "InsideForward", {6: 19, 15: 40}), ("ST", "CentreForward", {6: 19}), ("AMR", "InsideForward", {6: 19, 15: 40}),
         ],
         [
             ("GK", "OPSweeperKeeper", None),
             ("DCL", "OPCentreBack", None), ("DC", "OPCentreBack", None), ("DCR", "OPCentreBack", None),
-            ("DML", "OPDefensiveMidfielder", {31: 31}),
-            ("DL", "OPFullBack", {29: 29, 31: 31}), ("DMR", "OPDefensiveMidfielder", {31: 31}), ("DR", "OPFullBack", {29: 29, 31: 31}),
-            ("AML", "OPWinger", {29: 29}), ("ST", "OPCentreForward", {29: 29}), ("AMR", "OPWinger", {29: 29}),
+            ("DML", "OPDefensiveMidfielder", {13: 31}),
+            ("DL", "OPFullBack", {11: 29, 13: 31}), ("DMR", "OPDefensiveMidfielder", {13: 31}), ("DR", "OPFullBack", {11: 29, 13: 31}),
+            ("AML", "OPWinger", {11: 29}), ("ST", "OPCentreForward", {11: 29}), ("AMR", "OPWinger", {11: 29}),
         ],
     ))
 
@@ -506,17 +506,17 @@ def build_initial_seeds(domain: CatalogDomain, seed_rng: int = 20261211) -> list
         [
             ("GK", "BallPlayingGoalkeeper", None),
             ("DCL", "BallPlayingCentreBack", None), ("DCR", "BallPlayingCentreBack", None),
-            ("WBL", "AdvancedWingBack", {8: 8, 10: 10}), ("DMC", "DeepLyingPlaymaker", None), ("WBR", "AdvancedWingBack", {8: 8, 10: 10}),
-            ("AMCL", "ShadowStriker" if "ShadowStriker" in domain.roles else "SecondStriker", {22: 22}),
-            ("AMCR", "SecondStriker", {22: 22}),
-            ("AML", "InsideForward", {19: 19, 40: 40}), ("ST", "Poacher", None), ("AMR", "InsideForward", {19: 19, 40: 40}),
+            ("WBL", "AdvancedWingBack", {10: 8, 9: 10}), ("DMC", "DeepLyingPlaymaker", None), ("WBR", "AdvancedWingBack", {10: 8, 9: 10}),
+            ("AMCL", "ShadowStriker" if "ShadowStriker" in domain.roles else "SecondStriker", {3: 22}),
+            ("AMCR", "SecondStriker", {3: 22}),
+            ("AML", "InsideForward", {6: 19, 15: 40}), ("ST", "Poacher", None), ("AMR", "InsideForward", {6: 19, 15: 40}),
         ],
         [
             ("GK", "OPSweeperKeeper", None),
             ("DCL", "OPCentreBack", None), ("DCR", "OPCentreBack", None),
-            ("DL", "OPPressingFullBack", {31: 31}), ("DC", "OPCentreBack", None), ("DR", "OPPressingFullBack", {31: 31}),
-            ("DML", "OPPressingDefensiveMidfielder", {31: 31}), ("DMR", "OPPressingDefensiveMidfielder", {31: 31}),
-            ("AML", "OPWinger", {29: 29}), ("ST", "OPCentreForward", {29: 29}), ("AMR", "OPWinger", {29: 29}),
+            ("DL", "OPPressingFullBack", {13: 31}), ("DC", "OPCentreBack", None), ("DR", "OPPressingFullBack", {13: 31}),
+            ("DML", "OPPressingDefensiveMidfielder", {13: 31}), ("DMR", "OPPressingDefensiveMidfielder", {13: 31}),
+            ("AML", "OPWinger", {11: 29}), ("ST", "OPCentreForward", {11: 29}), ("AMR", "OPWinger", {11: 29}),
         ],
     ))
 
@@ -526,16 +526,16 @@ def build_initial_seeds(domain: CatalogDomain, seed_rng: int = 20261211) -> list
         [
             ("GK", "BallPlayingGoalkeeper", None),
             ("DCL", "OverlappingCentreBack", None), ("DC", "BallPlayingCentreBack", None), ("DCR", "OverlappingCentreBack", None),
-            ("ML", "Winger", {22: 22}), ("MC", "CentralMidfielder", {22: 22}), ("MR", "Winger", {22: 22}),
-            ("AMCL", "AttackingMidfielder", {22: 22}), ("AMCR", "SecondStriker", None),
+            ("ML", "Winger", {3: 22}), ("MC", "CentralMidfielder", {3: 22}), ("MR", "Winger", {3: 22}),
+            ("AMCL", "AttackingMidfielder", {3: 22}), ("AMCR", "SecondStriker", None),
             ("STL", "CentreForward", None), ("STR", "ChannelForward", None),
         ],
         [
             ("GK", "OPSweeperKeeper", None),
             ("DCL", "OPCentreBack", None), ("DC", "OPCentreBack", None), ("DCR", "OPCentreBack", None),
-            ("DL", "OPFullBack", {31: 31}), ("DML", "OPDefensiveMidfielder", {31: 31}), ("DR", "OPFullBack", {31: 31}),
-            ("AML", "OPWinger", {29: 29}), ("AMR", "OPWinger", {29: 29}),
-            ("DMR", "OPDefensiveMidfielder", {31: 31}), ("ST", "OPCentreForward", {29: 29}),
+            ("DL", "OPFullBack", {13: 31}), ("DML", "OPDefensiveMidfielder", {13: 31}), ("DR", "OPFullBack", {13: 31}),
+            ("AML", "OPWinger", {11: 29}), ("AMR", "OPWinger", {11: 29}),
+            ("DMR", "OPDefensiveMidfielder", {13: 31}), ("ST", "OPCentreForward", {11: 29}),
         ],
     ))
 
@@ -804,12 +804,185 @@ def _mutate_positions_symmetric_or_single(positions: list[str], domain: CatalogD
     return ["GK"] + outfield
 
 
+_OOP_TEMPLATES_BY_BACKS: dict[int, tuple[tuple[str, ...], ...]] = {
+    3: (
+        ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AML", "ST", "AMR"),
+        ("DCL", "DC", "DCR", "DMC", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+        ("DCL", "DC", "DCR", "DML", "DMR", "ML", "MR", "AMCL", "AMCR", "ST"),
+        ("DCL", "DC", "DCR", "DML", "DMR", "ML", "MCL", "MCR", "MR", "ST"),
+        ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AMC", "STL", "STR"),
+    ),
+    4: (
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MCL", "MCR", "MR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "MCL", "MCR", "AML", "STL", "STR", "AMR"),
+    ),
+    5: (
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AMC", "STL", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+        ("DL", "DCL", "DC", "DCR", "DR", "ML", "MCL", "MCR", "MR", "ST"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR"),
+    ),
+}
+
+_IP_DIVERSE_TEMPLATES: tuple[tuple[str, ...], ...] = (
+    ("DCL", "DC", "DCR", "DML", "DMR", "AML", "AMCL", "ST", "AMCR", "AMR"),
+    ("DCL", "DCR", "WBL", "DMC", "WBR", "AML", "AMCL", "ST", "AMCR", "AMR"),
+    ("DCL", "DC", "DCR", "DMC", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ("DCL", "DCR", "WBL", "DML", "DMR", "WBR", "AML", "STL", "STR", "AMR"),
+    ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "STL", "STR", "AMR"),
+    ("DCL", "DC", "DCR", "ML", "MC", "MR", "AML", "STL", "STR", "AMR"),
+    ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+    ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+    ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "STL", "STR"),
+    ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMCL", "AMCR", "ST"),
+    ("DCL", "DC", "DCR", "WBL", "MCL", "MCR", "WBR", "AML", "ST", "AMR"),
+    ("DCL", "DC", "DCR", "WBL", "DMC", "MCL", "MCR", "WBR", "STL", "STR"),
+    ("DCL", "DCR", "WBL", "DMC", "WBR", "AMCL", "AMCR", "AML", "ST", "AMR"),
+    ("DCL", "DC", "DCR", "DML", "DMR", "AML", "MCL", "MCR", "AMR", "ST"),
+)
+
+_STYLE_TI_OVERRIDES: tuple[dict[str, str], ...] = (
+    {
+        "PassingDirectness": "直传",
+        "Tempo": "极高",
+        "AttackingWidth": "较窄",
+        "Crossing": "低平传中",
+        "ShotsFromDistance": "减少远射",
+        "AttackingTransition": "立刻反击",
+        "PassReception": "传入空当",
+        "DefensiveLine": "较低",
+        "LineOfEngagement": "高位逼抢",
+        "TriggerPress": "较多",
+        "DefensiveTransition": "立即反抢",
+        "Tackling": "凶狠铲抢",
+    },
+    {
+        "PassingDirectness": "短传",
+        "Tempo": "较高",
+        "AttackingWidth": "标准",
+        "Patience": "将球做入禁区",
+        "ShotsFromDistance": "减少远射",
+        "DefensiveLine": "较高",
+        "LineOfEngagement": "高位逼抢",
+        "TriggerPress": "极多",
+        "DefensiveTransition": "立即反抢",
+        "PreventShortGKDistribution": "是",
+    },
+    {
+        "PassingDirectness": "标准",
+        "Tempo": "较高",
+        "AttackingWidth": "较宽",
+        "Patience": "尽早传中",
+        "DefensiveLine": "标准",
+        "LineOfEngagement": "中位防守",
+        "TriggerPress": "标准",
+    },
+    {
+        "PassingDirectness": "更直接的长传",
+        "Tempo": "极高",
+        "AttackingWidth": "较窄",
+        "AttackingTransition": "立刻反击",
+        "PassReception": "传入空当",
+        "DefensiveLine": "较低",
+        "LineOfEngagement": "低位防守",
+        "TriggerPress": "较少",
+        "DefensiveTransition": "重新组织防守",
+        "CrossEngagement": "允许传中",
+    },
+)
+
+
+def _build_random_phase_cells(
+    outfield_positions: list[str],
+    phase: int,
+    domain: CatalogDomain,
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    pos_list = ["GK"] + outfield_positions
+    cells: list[dict[str, Any]] = []
+    assigned_roles: dict[str, str] = {}
+    for pos in pos_list:
+        allowed = domain.allowed_roles(pos_list, phase, pos)
+        partner = SYMMETRIC_PAIRS.get(pos)
+        if partner and partner in assigned_roles and assigned_roles[partner] in allowed and rng.random() < 0.70:
+            role = assigned_roles[partner]
+        else:
+            role = rng.choice(allowed)
+        assigned_roles[pos] = role
+        cells.append(_make_cell(pos, role, domain))
+
+    # Assign 1..3 legal random PIs in this phase (70% mirrored on symmetric flank)
+    phase_pis = [gid for gid in REFINEMENT_PI_IDS if domain.pi_groups[gid]["phase"] == phase]
+    for _ in range(rng.randint(1, 3)):
+        slot = rng.randint(1, 10)
+        cell = cells[slot]
+        gid = rng.choice(phase_pis)
+        opts = domain.allowed_pi_options(phase, cell["position"], cell["role"], gid)
+        if len(opts) > 1:
+            val = rng.choice(opts)
+            cell["instructions"][str(gid)] = val
+            partner = SYMMETRIC_PAIRS.get(cell["position"])
+            if partner and rng.random() < 0.70:
+                for other in cells[1:]:
+                    if other["position"] == partner and val in domain.allowed_pi_options(
+                        phase, other["position"], other["role"], gid
+                    ):
+                        other["instructions"][str(gid)] = val
+    return cells
+
+
+def build_random_diverse_genome(domain: CatalogDomain, rng: random.Random) -> TacticGenome:
+    """Build a fresh legal dual-phase tactic covering 3/4/5-back shapes and diverse styles."""
+    back_bucket = rng.choice((3, 4, 5))
+    oop_outfield = list(rng.choice(_OOP_TEMPLATES_BY_BACKS[back_bucket]))
+    if rng.random() < 0.45:
+        mutated_oop = _mutate_positions_symmetric_or_single(["GK"] + oop_outfield, domain, rng)
+        oop_outfield = mutated_oop[1:]
+
+    if rng.random() < 0.25:
+        ip_outfield = list(oop_outfield)
+    else:
+        ip_outfield = list(rng.choice(_IP_DIVERSE_TEMPLATES))
+        if rng.random() < 0.50:
+            mutated_ip = _mutate_positions_symmetric_or_single(["GK"] + ip_outfield, domain, rng)
+            ip_outfield = mutated_ip[1:]
+
+    mentality = rng.randint(3, 6)
+    inst = dict(domain.ti_defaults)
+    style = rng.choice(_STYLE_TI_OVERRIDES)
+    for ti_name, opt_label in style.items():
+        if ti_name in domain.ti_by_name:
+            inst[str(domain.ti_by_name[ti_name]["id"])] = domain.ti_option_id(ti_name, opt_label)
+    mutable_groups = [gid for gid in domain.ti_groups if gid not in PINNED_TI_DEFAULTS]
+    for gid in rng.sample(mutable_groups, k=rng.randint(2, 4)):
+        opts = domain.ti_options[gid]
+        if len(opts) > 1:
+            inst[str(gid)] = rng.choice(opts)
+
+    ip_cells = _build_random_phase_cells(ip_outfield, 0, domain, rng)
+    oop_cells = _build_random_phase_cells(oop_outfield, 1, domain, rng)
+    cand = TacticGenome(
+        mentality=mentality,
+        instructions=inst,
+        ip_cells=tuple(ip_cells),
+        oop_cells=tuple(oop_cells),
+    )
+    return validate_and_repair(cand, domain, rng)
+
+
 def mutate(genome: TacticGenome, domain: CatalogDomain, rng: random.Random, mode: str | None = None) -> TacticGenome:
     """Mutate a TacticGenome while guaranteeing full catalog validity."""
     if mode is None:
         mode = rng.choices(
             ["role_swap", "ti_tweak", "pi_tweak", "macro_shape"],
-            weights=[0.30, 0.30, 0.25, 0.15],
+            weights=[0.25, 0.20, 0.20, 0.35],
         )[0]
 
     mentality = genome.mentality
@@ -818,11 +991,12 @@ def mutate(genome: TacticGenome, domain: CatalogDomain, rng: random.Random, mode
     oop_cells = [copy.deepcopy(c) for c in genome.oop_cells]
 
     if mode == "macro_shape":
-        target_phase = rng.choice([0, 1])
-        cells = ip_cells if target_phase == 0 else oop_cells
-        new_pos = _mutate_positions_symmetric_or_single([c["position"] for c in cells], domain, rng)
-        for idx, p in enumerate(new_pos):
-            cells[idx]["position"] = p
+        phases_to_change = [0, 1] if rng.random() < 0.50 else [rng.choice([0, 1])]
+        for target_phase in phases_to_change:
+            cells = ip_cells if target_phase == 0 else oop_cells
+            new_pos = _mutate_positions_symmetric_or_single([c["position"] for c in cells], domain, rng)
+            for idx, p in enumerate(new_pos):
+                cells[idx]["position"] = p
 
     elif mode == "role_swap":
         n_changes = rng.randint(1, 3)
@@ -900,8 +1074,11 @@ def generate_refinement_neighbors(
     *,
     preserve_back4_practical: bool = False,
     max_team_complexity: int | None = None,
+    focus: str = "all",
 ) -> list[tuple[str, TacticGenome]]:
-    """Generate clean single-step local neighbors for Coordinate Descent refinement."""
+    """Generate clean single-step local neighbors ('all', 'structure', or 'pi') for refinement."""
+    if focus not in ("all", "structure", "pi"):
+        raise ValueError(f"Unknown refinement focus: {focus!r}")
     neighbors: list[tuple[str, TacticGenome]] = []
     seen_ids: set[str] = {genome.genome_id}
 
@@ -916,79 +1093,81 @@ def generate_refinement_neighbors(
         seen_ids.add(repaired.genome_id)
         neighbors.append((label, repaired))
 
-    # 1. Mentality +-1
-    for delta in (-1, 1):
-        m = genome.mentality + delta
-        if 2 <= m <= 7:
-            _maybe_add(f"mentality={m}", TacticGenome(m, dict(genome.instructions), genome.ip_cells, genome.oop_cells))
+    if focus in ("all", "structure"):
+        # 1. Mentality +-1
+        for delta in (-1, 1):
+            m = genome.mentality + delta
+            if 2 <= m <= 7:
+                _maybe_add(f"mentality={m}", TacticGenome(m, dict(genome.instructions), genome.ip_cells, genome.oop_cells))
 
-    # 2. All single-TI alternatives (skipping pinned groups)
-    for gid, opts in domain.ti_options.items():
-        if gid in PINNED_TI_DEFAULTS:
-            continue
-        cur = genome.instructions.get(str(gid))
-        name = domain.ti_groups[gid]["label"]
-        for opt in opts:
-            if opt == cur:
+        # 2. All single-TI alternatives (skipping pinned groups)
+        for gid, opts in domain.ti_options.items():
+            if gid in PINNED_TI_DEFAULTS:
                 continue
-            new_inst = dict(genome.instructions)
-            new_inst[str(gid)] = opt
-            _maybe_add(f"TI:{name}->{opt}", TacticGenome(genome.mentality, new_inst, genome.ip_cells, genome.oop_cells))
+            cur = genome.instructions.get(str(gid))
+            name = domain.ti_groups[gid]["label"]
+            for opt in opts:
+                if opt == cur:
+                    continue
+                new_inst = dict(genome.instructions)
+                new_inst[str(gid)] = opt
+                _maybe_add(f"TI:{name}->{opt}", TacticGenome(genome.mentality, new_inst, genome.ip_cells, genome.oop_cells))
 
-    # 3. IP and OOP role swaps (grouped symmetrically when partner has identical pos pair)
-    for phase in (0, 1):
-        cells = list(genome.ip_cells if phase == 0 else genome.oop_cells)
-        pos_list = [c["position"] for c in cells]
-        visited_slots: set[int] = set()
-        for slot in range(11):
-            if slot in visited_slots:
-                continue
-            pos = cells[slot]["position"]
-            partner_pos = SYMMETRIC_PAIRS.get(pos)
-            partner_slot = next((j for j in range(11) if j != slot and cells[j]["position"] == partner_pos), None) if partner_pos else None
-            allowed = domain.allowed_roles(pos_list, phase, pos)
-            for role in allowed:
-                if role == cells[slot]["role"]:
+        # 3. IP and OOP role swaps (grouped symmetrically when partner has identical pos pair)
+        for phase in (0, 1):
+            cells = list(genome.ip_cells if phase == 0 else genome.oop_cells)
+            pos_list = [c["position"] for c in cells]
+            visited_slots: set[int] = set()
+            for slot in range(11):
+                if slot in visited_slots:
                     continue
-                new_cells = copy.deepcopy(cells)
-                new_cells[slot]["role"] = role
-                if partner_slot is not None and role in domain.allowed_roles(pos_list, phase, partner_pos):
-                    new_cells[partner_slot]["role"] = role
-                    visited_slots.add(partner_slot)
-                ip_next = tuple(new_cells) if phase == 0 else genome.ip_cells
-                oop_next = tuple(new_cells) if phase == 1 else genome.oop_cells
-                _maybe_add(f"Role:p{phase}:{pos}->{role}", TacticGenome(genome.mentality, dict(genome.instructions), ip_next, oop_next))
-
-    # 4. High-impact PI toggles on key outfield slots (grouped symmetrically by position)
-    for phase in (0, 1):
-        cells = list(genome.ip_cells if phase == 0 else genome.oop_cells)
-        visited_slots = set()
-        for slot in range(1, 11):
-            if slot in visited_slots:
-                continue
-            c = cells[slot]
-            partner_pos = SYMMETRIC_PAIRS.get(c["position"])
-            partner_slot = next((j for j in range(1, 11) if j != slot and cells[j]["position"] == partner_pos), None) if partner_pos else None
-            if partner_slot is not None:
-                visited_slots.add(partner_slot)
-            for gid in REFINEMENT_PI_IDS:
-                if domain.pi_groups[gid]["phase"] != phase:
-                    continue
-                opts = domain.allowed_pi_options(phase, c["position"], c["role"], gid)
-                if len(opts) <= 1:
-                    continue
-                for val in opts:
-                    if val == c["instructions"].get(str(gid), 0):
+                pos = cells[slot]["position"]
+                partner_pos = SYMMETRIC_PAIRS.get(pos)
+                partner_slot = next((j for j in range(11) if j != slot and cells[j]["position"] == partner_pos), None) if partner_pos else None
+                allowed = domain.allowed_roles(pos_list, phase, pos)
+                for role in allowed:
+                    if role == cells[slot]["role"]:
                         continue
                     new_cells = copy.deepcopy(cells)
-                    new_cells[slot]["instructions"][str(gid)] = val
-                    if partner_slot is not None and val in domain.allowed_pi_options(phase, cells[partner_slot]["position"], cells[partner_slot]["role"], gid):
-                        new_cells[partner_slot]["instructions"][str(gid)] = val
+                    new_cells[slot]["role"] = role
+                    if partner_slot is not None and role in domain.allowed_roles(pos_list, phase, partner_pos):
+                        new_cells[partner_slot]["role"] = role
+                        visited_slots.add(partner_slot)
                     ip_next = tuple(new_cells) if phase == 0 else genome.ip_cells
                     oop_next = tuple(new_cells) if phase == 1 else genome.oop_cells
-                    _maybe_add(
-                        f"PI:p{phase}:{c['position']}:{domain.pi_groups[gid]['label']}->{val}",
-                        TacticGenome(genome.mentality, dict(genome.instructions), ip_next, oop_next),
-                    )
+                    _maybe_add(f"Role:p{phase}:{pos}->{role}", TacticGenome(genome.mentality, dict(genome.instructions), ip_next, oop_next))
+
+    if focus in ("all", "pi"):
+        # 4. All 16 general PI toggles across all 10 outfield slots (symmetrically paired)
+        for phase in (0, 1):
+            cells = list(genome.ip_cells if phase == 0 else genome.oop_cells)
+            visited_slots = set()
+            for slot in range(1, 11):
+                if slot in visited_slots:
+                    continue
+                c = cells[slot]
+                partner_pos = SYMMETRIC_PAIRS.get(c["position"])
+                partner_slot = next((j for j in range(1, 11) if j != slot and cells[j]["position"] == partner_pos), None) if partner_pos else None
+                if partner_slot is not None:
+                    visited_slots.add(partner_slot)
+                for gid in REFINEMENT_PI_IDS:
+                    if domain.pi_groups[gid]["phase"] != phase:
+                        continue
+                    opts = domain.allowed_pi_options(phase, c["position"], c["role"], gid)
+                    if len(opts) <= 1:
+                        continue
+                    for val in opts:
+                        if val == c["instructions"].get(str(gid), 0):
+                            continue
+                        new_cells = copy.deepcopy(cells)
+                        new_cells[slot]["instructions"][str(gid)] = val
+                        if partner_slot is not None and val in domain.allowed_pi_options(phase, cells[partner_slot]["position"], cells[partner_slot]["role"], gid):
+                            new_cells[partner_slot]["instructions"][str(gid)] = val
+                        ip_next = tuple(new_cells) if phase == 0 else genome.ip_cells
+                        oop_next = tuple(new_cells) if phase == 1 else genome.oop_cells
+                        _maybe_add(
+                            f"PI:p{phase}:{c['position']}:{domain.pi_groups[gid]['label']}->{val}",
+                            TacticGenome(genome.mentality, dict(genome.instructions), ip_next, oop_next),
+                        )
 
     return neighbors

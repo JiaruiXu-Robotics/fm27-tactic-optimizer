@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import ctypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +21,7 @@ from optimizer.engine_bridge import DEFAULT_GAME_ROOT, DEFAULT_OPTIMIZER_ROOT, E
 from optimizer.genome import (
     TacticGenome,
     build_initial_seeds,
+    build_random_diverse_genome,
     crossover,
     generate_refinement_neighbors,
     mutate,
@@ -50,6 +52,7 @@ class ModeConfig:
     marathon_cycle_gens: int
     random_immigrants_per_gen: int
     default_report_interval_min: float
+    pi_refine_rounds: int = 0
 
 
 MODE_PRESETS: dict[str, ModeConfig] = {
@@ -71,6 +74,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         marathon_cycle_gens=1,
         random_immigrants_per_gen=0,
         default_report_interval_min=0.0,
+        pi_refine_rounds=0,
     ),
     "quick": ModeConfig(
         name="quick",
@@ -88,8 +92,9 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         default_max_hours=1.5,
         default_max_matches=6000,
         marathon_cycle_gens=4,
-        random_immigrants_per_gen=2,
+        random_immigrants_per_gen=3,
         default_report_interval_min=15.0,
+        pi_refine_rounds=1,
     ),
     "full": ModeConfig(
         name="full",
@@ -99,7 +104,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         evolve_gens=40,
         gen_offspring=16,
         refine_niches=5,
-        refine_rounds=4,
+        refine_rounds=3,
         refine_max_neighbors=48,
         refine_screen_matches=24,
         refine_confirm_matches=72,
@@ -107,8 +112,9 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         default_max_hours=4.0,
         default_max_matches=30000,
         marathon_cycle_gens=8,
-        random_immigrants_per_gen=2,
+        random_immigrants_per_gen=4,
         default_report_interval_min=30.0,
+        pi_refine_rounds=2,
     ),
     "marathon": ModeConfig(
         name="marathon",
@@ -126,8 +132,9 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         default_max_hours=0.0,
         default_max_matches=0,
         marathon_cycle_gens=5,
-        random_immigrants_per_gen=2,
+        random_immigrants_per_gen=5,
         default_report_interval_min=30.0,
+        pi_refine_rounds=2,
     ),
 }
 
@@ -442,6 +449,39 @@ class LiveCheckpointer:
         return True
 
 
+def select_diverse_elites(
+    archive: OptimizerArchive,
+    niche_gids: Sequence[str],
+    max_elites: int = 10,
+) -> list[str]:
+    """Select breeding elites keeping at most 1 representative per dual-phase shape_label."""
+    selected: list[str] = []
+    seen_shapes: set[str] = set()
+    ranked_niches = sorted(
+        dict.fromkeys(niche_gids),
+        key=lambda gid: screening_score(archive.stats_for(gid, "underdog")),
+        reverse=True,
+    )
+    for gid in ranked_niches:
+        if gid not in archive.genomes:
+            continue
+        shape = archive.genomes[gid].shape_label
+        if shape not in seen_shapes:
+            selected.append(gid)
+            seen_shapes.add(shape)
+            if len(selected) >= max_elites:
+                return selected
+
+    for gid in _rank_gids(archive, list(archive.genomes), "underdog"):
+        shape = archive.genomes[gid].shape_label
+        if shape not in seen_shapes:
+            selected.append(gid)
+            seen_shapes.add(shape)
+            if len(selected) >= max_elites:
+                break
+    return selected
+
+
 def _run_evolution_generation(
     bridge: EngineBridge,
     archive: OptimizerArchive,
@@ -458,29 +498,41 @@ def _run_evolution_generation(
     allow_s2b: bool,
     cooldown_seconds: float = 0.0,
 ) -> None:
-    """Run one MAP-Elites generation with random immigrants and Successive Halving."""
+    """Run one MAP-Elites generation with shape-diverse elites, random immigrants, and Successive Halving."""
     niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
-    elite_gids = list(dict.fromkeys([v[0] for v in niches.values()] + _rank_gids(archive, list(archive.genomes))[:6]))
+    elite_gids = select_diverse_elites(archive, [v[0] for v in niches.values()], max_elites=10)
     all_gids = list(archive.genomes.keys())
+    shape_counts = Counter(g.shape_label for g in archive.genomes.values())
+    min_shape_cnt = min(shape_counts.values(), default=0)
+    rare_gids = [
+        gid for gid, g in archive.genomes.items() if shape_counts[g.shape_label] <= max(2, min_shape_cnt + 1)
+    ] or all_gids
 
     offspring: list[TacticGenome] = []
     attempts = 0
     target_immigrants = min(immigrants_count, offspring_count)
-    while len(offspring) < offspring_count and attempts < offspring_count * 8:
+    fresh_target = (target_immigrants + 1) // 2
+    while len(offspring) < offspring_count and attempts < offspring_count * 10:
         attempts += 1
-        if len(offspring) < target_immigrants and all_gids:
-            # Random immigrant: multi-step perturbation to avoid long-run stagnation
-            base = archive.genomes[rng.choice(all_gids)]
+        if len(offspring) < fresh_target:
+            child = build_random_diverse_genome(bridge.domain, rng)
+        elif len(offspring) < target_immigrants and rare_gids:
+            base = archive.genomes[rng.choice(rare_gids)]
             child = mutate(base, bridge.domain, rng, mode="macro_shape")
             child = mutate(child, bridge.domain, rng, mode="ti_tweak")
             child = mutate(child, bridge.domain, rng, mode="role_swap")
+            child = mutate(child, bridge.domain, rng, mode="pi_tweak")
         elif rng.random() < 0.35 and len(elite_gids) >= 2:
             pa, pb = rng.sample(elite_gids, 2)
             child = crossover(archive.genomes[pa], archive.genomes[pb], bridge.domain, rng)
             child = mutate(child, bridge.domain, rng)
-        else:
+        elif elite_gids:
             parent = archive.genomes[rng.choice(elite_gids)]
             child = mutate(parent, bridge.domain, rng)
+        elif all_gids:
+            child = mutate(archive.genomes[rng.choice(all_gids)], bridge.domain, rng)
+        else:
+            child = build_random_diverse_genome(bridge.domain, rng)
 
         if child.genome_id not in archive.genomes and all(c.genome_id != child.genome_id for c in offspring):
             offspring.append(child)
@@ -502,13 +554,20 @@ def _run_evolution_generation(
 
     ranked_off = _rank_gids(archive, off_gids)
     cutoff_idx = min(len(elite_gids) - 1, 3)
-    baseline_cutoff = screening_score(archive.stats_for(elite_gids[cutoff_idx], "underdog"))
+    baseline_cutoff = screening_score(archive.stats_for(elite_gids[cutoff_idx], "underdog")) if elite_gids else 0.0
     promising = [
         gid for gid in ranked_off[: max(2, len(ranked_off) // 3)]
         if screening_score(archive.stats_for(gid, "underdog")) >= baseline_cutoff - 0.12
     ]
     if not promising:
         promising = ranked_off[:2]
+    leader_shape = archive.genomes[elite_gids[0]].shape_label if elite_gids else ""
+    if leader_shape and not any(archive.genomes[gid].shape_label != leader_shape for gid in promising):
+        for gid in ranked_off:
+            if gid not in promising and archive.genomes[gid].shape_label != leader_shape:
+                if screening_score(archive.stats_for(gid, "underdog")) >= baseline_cutoff - 0.18:
+                    promising.append(gid)
+                    break
     _evaluate_missing(
         bridge,
         archive,
@@ -571,94 +630,104 @@ def run_multi_round_refinement(
         preserve_b4 = spec.key == "underdog_back4_practical"
         max_tc = 22 if spec.key == "underdog_low_complexity" else None
 
-        for rnd in range(1, cfg.refine_rounds + 1):
-            if budget_fn():
-                break
-            cur_genome = archive.genomes[cur_gid]
-            neighbors = generate_refinement_neighbors(
-                cur_genome,
-                bridge.domain,
-                preserve_back4_practical=preserve_b4,
-                max_team_complexity=max_tc,
-            )
-            if not neighbors:
-                break
-            rng.shuffle(neighbors)
-            neighbors = neighbors[:max_nbrs]
-
-            screen_base = 200000 + cycle_idx * 50000 + rnd * 5000
-            confirm_base = 300000 + cycle_idx * 50000 + rnd * 5000
-            sched_screen = build_schedule(opponents, "underdog", screen_n, base_seed=screen_base)
-            sched_confirm = build_schedule(opponents, "underdog", confirm_n, base_seed=confirm_base)
-
-            cand_map: list[tuple[str, str]] = []
-            for label, ng in neighbors:
-                ngid = archive.register_genome(ng, origin=f"refine_{spec.key}_c{cycle_idx}r{rnd}", generation=900 + cycle_idx)
-                cand_map.append((label, ngid))
-
-            screen_gids = [cur_gid] + [gid for _, gid in cand_map]
-            _evaluate_missing(
-                bridge,
-                archive,
-                opponents_by_id,
-                screen_gids,
-                sched_screen,
-                work_dir,
-                f"Refine-{spec.key}-C{cycle_idx}R{rnd}",
-                cooldown_seconds=cooldown_seconds,
-            )
-
-            screen_seeds = {s["seed"] for s in sched_screen}
-            base_rows = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in screen_seeds]
-            winners: list[tuple[float, str, str]] = []
-            for label, ngid in cand_map:
-                cand_rows = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in screen_seeds]
-                cmp = paired_comparison(base_rows, cand_rows)
-                if cmp.delta_xpts > 0.02 and (cmp.t_stat_xpts >= 1.2 or cfg.name == "smoke"):
-                    winners.append((cmp.delta_xpts, label, ngid))
-
-            winners.sort(reverse=True)
-            if not winners or budget_fn():
-                print(f"[Refine-{spec.key} C{cycle_idx}R{rnd}] 未发现稳定更优邻域，停止本位置后续精修", flush=True)
-                break
-
-            shortlist = [cur_gid] + [gid for _, _, gid in winners[:3]]
-            _evaluate_missing(
-                bridge,
-                archive,
-                opponents_by_id,
-                shortlist,
-                sched_confirm,
-                work_dir,
-                f"Refine-{spec.key}-C{cycle_idx}R{rnd}-Confirm",
-                cooldown_seconds=cooldown_seconds,
-            )
-            confirm_seeds = {s["seed"] for s in sched_confirm}
-            base_conf = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in confirm_seeds]
-            best_conf_gid = cur_gid
-            best_conf_delta = 0.015
-            best_conf_t = 0.0
-            for _, label, ngid in winners[:3]:
-                cand_conf = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in confirm_seeds]
-                cmp_c = paired_comparison(base_conf, cand_conf)
-                if cmp_c.delta_xpts > best_conf_delta and (cmp_c.t_stat_xpts >= 1.5 or cfg.name == "smoke"):
-                    best_conf_delta = cmp_c.delta_xpts
-                    best_conf_t = cmp_c.t_stat_xpts
-                    best_conf_gid = ngid
-
-            if best_conf_gid != cur_gid:
-                cur_gid = best_conf_gid
-                refined_gids.add(cur_gid)
-                accepted_count += 1
-                print(
-                    f"[Refine-{spec.key} C{cycle_idx}R{rnd}] 接受改进 {cur_gid[:8]} "
-                    f"(+{best_conf_delta:.3f} xPts, t={best_conf_t:.2f})",
-                    flush=True,
+        def _refine_stage(stage_tag: str, focus: str, rounds: int, screen_offset: int, confirm_offset: int) -> None:
+            nonlocal cur_gid, accepted_count
+            for rnd in range(1, rounds + 1):
+                if budget_fn():
+                    break
+                cur_genome = archive.genomes[cur_gid]
+                neighbors = generate_refinement_neighbors(
+                    cur_genome,
+                    bridge.domain,
+                    preserve_back4_practical=preserve_b4,
+                    max_team_complexity=max_tc,
+                    focus=focus,
                 )
-                checkpoint_fn()
-            else:
-                print(f"[Refine-{spec.key} C{cycle_idx}R{rnd}] 复测未通过显著性阈值，停止本位置精修", flush=True)
-                break
+                if not neighbors:
+                    break
+                rng.shuffle(neighbors)
+                neighbors = neighbors[:max_nbrs]
+
+                screen_base = screen_offset + cycle_idx * 50000 + rnd * 5000
+                confirm_base = confirm_offset + cycle_idx * 50000 + rnd * 5000
+                sched_screen = build_schedule(opponents, "underdog", screen_n, base_seed=screen_base)
+                sched_confirm = build_schedule(opponents, "underdog", confirm_n, base_seed=confirm_base)
+
+                cand_map: list[tuple[str, str]] = []
+                for label, ng in neighbors:
+                    ngid = archive.register_genome(
+                        ng, origin=f"{stage_tag.lower()}_{spec.key}_c{cycle_idx}r{rnd}", generation=900 + cycle_idx
+                    )
+                    cand_map.append((label, ngid))
+
+                screen_gids = [cur_gid] + [gid for _, gid in cand_map]
+                _evaluate_missing(
+                    bridge,
+                    archive,
+                    opponents_by_id,
+                    screen_gids,
+                    sched_screen,
+                    work_dir,
+                    f"{stage_tag}-{spec.key}-C{cycle_idx}R{rnd}",
+                    cooldown_seconds=cooldown_seconds,
+                )
+
+                screen_seeds = {s["seed"] for s in sched_screen}
+                base_rows = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in screen_seeds]
+                winners: list[tuple[float, str, str]] = []
+                for label, ngid in cand_map:
+                    cand_rows = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in screen_seeds]
+                    cmp = paired_comparison(base_rows, cand_rows)
+                    if cmp.delta_xpts > 0.02 and (cmp.t_stat_xpts >= 1.2 or cfg.name == "smoke"):
+                        winners.append((cmp.delta_xpts, label, ngid))
+
+                winners.sort(reverse=True)
+                if not winners or budget_fn():
+                    print(f"[{stage_tag}-{spec.key} C{cycle_idx}R{rnd}] 未发现稳定更优邻域，停止本阶段精修", flush=True)
+                    break
+
+                shortlist = [cur_gid] + [gid for _, _, gid in winners[:3]]
+                _evaluate_missing(
+                    bridge,
+                    archive,
+                    opponents_by_id,
+                    shortlist,
+                    sched_confirm,
+                    work_dir,
+                    f"{stage_tag}-{spec.key}-C{cycle_idx}R{rnd}-Confirm",
+                    cooldown_seconds=cooldown_seconds,
+                )
+                confirm_seeds = {s["seed"] for s in sched_confirm}
+                base_conf = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in confirm_seeds]
+                best_conf_gid = cur_gid
+                best_conf_delta = 0.015
+                best_conf_t = 0.0
+                for _, label, ngid in winners[:3]:
+                    cand_conf = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in confirm_seeds]
+                    cmp_c = paired_comparison(base_conf, cand_conf)
+                    if cmp_c.delta_xpts > best_conf_delta and (cmp_c.t_stat_xpts >= 1.5 or cfg.name == "smoke"):
+                        best_conf_delta = cmp_c.delta_xpts
+                        best_conf_t = cmp_c.t_stat_xpts
+                        best_conf_gid = ngid
+
+                if best_conf_gid != cur_gid:
+                    cur_gid = best_conf_gid
+                    refined_gids.add(cur_gid)
+                    accepted_count += 1
+                    print(
+                        f"[{stage_tag}-{spec.key} C{cycle_idx}R{rnd}] 接受改进 {cur_gid[:8]} "
+                        f"(+{best_conf_delta:.3f} xPts, t={best_conf_t:.2f})",
+                        flush=True,
+                    )
+                    checkpoint_fn()
+                else:
+                    print(f"[{stage_tag}-{spec.key} C{cycle_idx}R{rnd}] 复测未通过显著性阈值，停止本阶段精修", flush=True)
+                    break
+
+        first_focus = "structure" if cfg.pi_refine_rounds > 0 else "all"
+        _refine_stage("Refine", first_focus, cfg.refine_rounds, 200000, 300000)
+        if cfg.pi_refine_rounds > 0 and not budget_fn():
+            _refine_stage("RefinePI", "pi", cfg.pi_refine_rounds, 400000, 450000)
 
     return accepted_count
 

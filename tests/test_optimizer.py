@@ -19,6 +19,7 @@ from optimizer.genome import (
     CatalogDomain,
     TacticGenome,
     build_initial_seeds,
+    build_random_diverse_genome,
     crossover,
     generate_refinement_neighbors,
     mutate,
@@ -37,6 +38,7 @@ from optimizer.search import (
     is_budget_exhausted,
     parse_args,
     run_multi_round_refinement,
+    select_diverse_elites,
 )
 from optimizer.squads_and_opponents import OPPONENT_PRESET_SPECS, OpponentPreset, build_scaled_attributes
 
@@ -739,6 +741,146 @@ class TestPublicReportAndPublisher(unittest.TestCase):
                 self.assertNotIn(str(run_dir), content)
                 self.assertNotIn(str(docs_dir), content)
                 self.assertNotRegex(content, r"[A-Za-z]:\\")
+
+
+class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.domain = CatalogDomain.from_file(CATALOG_PATH)
+
+    def _assert_valid_genome(self, g: TacticGenome) -> None:
+        self.assertGreaterEqual(g.mentality, 1)
+        self.assertLessEqual(g.mentality, 7)
+        self.assertFalse(self.domain.has_ti_conflict(g.instructions))
+        for phase, cells in ((0, g.ip_cells), (1, g.oop_cells)):
+            self.assertEqual(len(cells), 11)
+            positions = [c["position"] for c in cells]
+            self.assertEqual(positions[0], "GK")
+            self.assertEqual(len(set(positions)), 11)
+            for c in cells:
+                self.assertIn(c["role"], self.domain.allowed_roles(positions, phase, c["position"]))
+                self.assertEqual(c["duty"], "0")
+                policy = self.domain.cell_policy(phase, c["position"], c["role"], "0")
+                for gid_str, val in c["instructions"].items():
+                    if val != 0:
+                        self.assertEqual(self.domain.pi_groups[int(gid_str)]["phase"], phase)
+                        self.assertEqual(policy[int(val)], "0")
+
+    def test_seeds_preserve_valid_initial_pis(self) -> None:
+        seeds = build_initial_seeds(self.domain)
+        for s in seeds[:3]:
+            self._assert_valid_genome(s)
+            nonzero = sum(1 for cell in s.ip_cells + s.oop_cells for v in cell["instructions"].values() if v != 0)
+            self.assertGreater(nonzero, 0)
+
+    def test_build_random_diverse_genome_covers_3_4_5_back(self) -> None:
+        rng = random.Random(2026)
+        generated = [build_random_diverse_genome(self.domain, rng) for _ in range(45)]
+        for g in generated:
+            self._assert_valid_genome(g)
+        back_counts = {g.oop_defenders_count for g in generated}
+        self.assertTrue({3, 4, 5}.issubset(back_counts))
+        shapes = {g.shape_label for g in generated}
+        self.assertGreaterEqual(len(shapes), 15)
+
+    def test_diverse_elites_and_two_stage_pi_refinement(self) -> None:
+        seeds = build_initial_seeds(self.domain)
+        # Build 3 variants sharing seeds[0]'s exact dual-phase shape, plus 2 distinct shapes
+        base0 = seeds[0]
+        ti_gid = str(self.domain.ti_by_name["PassingDirectness"]["id"])
+        opts = self.domain.ti_options[int(ti_gid)]
+        v0 = TacticGenome(5, {**base0.instructions, ti_gid: opts[0]}, base0.ip_cells, base0.oop_cells)
+        v1 = TacticGenome(6, {**base0.instructions, ti_gid: opts[min(1, len(opts) - 1)]}, base0.ip_cells, base0.oop_cells)
+        v2 = TacticGenome(4, {**base0.instructions, ti_gid: opts[min(2, len(opts) - 1)]}, base0.ip_cells, base0.oop_cells)
+        other_a = seeds[9]
+        other_b = next(s for s in seeds if s.shape_label not in {base0.shape_label, other_a.shape_label})
+
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt.db")
+            gids = [arch.register_genome(g, "test", 0) for g in (v0, v1, v2, other_a, other_b)]
+            rows = []
+            for idx, gid in enumerate(gids):
+                gf = 2 if idx < 3 else 1
+                rows.append({
+                    "genome_id": gid, "tier": "underdog", "opponent_id": opps[0].opponent_id,
+                    "opponent_formation": opps[0].formation_group, "venue": "H", "seed": 100 + idx,
+                    "goals_for": gf, "goals_against": 1, "xg_for": 2.1 if idx < 3 else 1.2, "xg_against": 1.0,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.5, "native_elapsed_s": 0.01,
+                })
+            arch.record_matches(rows)
+            elites = select_diverse_elites(arch, gids[:3], max_elites=5)
+            elite_shapes = [arch.genomes[gid].shape_label for gid in elites]
+            self.assertEqual(len(elite_shapes), len(set(elite_shapes)))
+            self.assertEqual(len(elites), 3)
+            self.assertIn(gids[3], elites)
+            self.assertIn(gids[4], elites)
+            arch.close()
+
+        # Verify two-stage refinement: structure round (mentality 4->5) then PI round (PI 6->19)
+        clean_ip = tuple({**c, "instructions": {k: 0 for k in c["instructions"]}} for c in base0.ip_cells)
+        clean_oop = tuple({**c, "instructions": {k: 0 for k in c["instructions"]}} for c in base0.oop_cells)
+        start_g = validate_and_repair(TacticGenome(4, dict(base0.instructions), clean_ip, clean_oop), self.domain)
+
+        class MockTwoStageBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                out = []
+                for job in jobs:
+                    g = genomes_by_id[job["genome_id"]]
+                    pi_hits = sum(1 for c in g.ip_cells[1:] if c["instructions"].get("6") == 19)
+                    xg_f = 1.1 + 0.5 * (g.mentality - 4) + 0.35 * pi_hits
+                    out.append({
+                        "genome_id": job["genome_id"], "tier": job["tier"],
+                        "opponent_id": job["opponent_id"], "opponent_formation": opp_map[job["opponent_id"]].formation_group,
+                        "venue": job["venue"], "seed": int(job["seed"]),
+                        "goals_for": 2 if xg_f > 1.7 else 1, "goals_against": 1,
+                        "xg_for": xg_f, "xg_against": 1.3,
+                        "shots_for": 12, "shots_against": 9, "possession_for": 0.5, "native_elapsed_s": 0.01,
+                    })
+                return out
+
+        cfg = ModeConfig(
+            name="test_two_stage",
+            stage1_matches=6, stage2_matches=12, stage2b_matches=12,
+            evolve_gens=1, gen_offspring=4,
+            refine_niches=1, refine_rounds=1, refine_max_neighbors=300,
+            refine_screen_matches=6, refine_confirm_matches=8, final_per_tier=12,
+            default_max_hours=0.0, default_max_matches=0, marathon_cycle_gens=1,
+            random_immigrants_per_gen=0, default_report_interval_min=0.0,
+            pi_refine_rounds=2,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt2.db")
+            gid = arch.register_genome(start_g, "seed", 0)
+            bridge = MockTwoStageBridge(self.domain)
+            sched = build_schedule(opps, "underdog", 6, base_seed=100000)
+            arch.record_matches(bridge.evaluate_jobs([{"genome_id": gid, **s} for s in sched], arch.genomes, opp_map, Path(tmp)))
+
+            accepted = run_multi_round_refinement(
+                bridge=bridge,
+                archive=arch,
+                opponents=opps,
+                opponents_by_id=opp_map,
+                niches_to_refine=[PRIMARY_UNDERDOG_NICHES[0]],
+                cfg=cfg,
+                work_dir=Path(tmp),
+                rng=random.Random(7),
+                cycle_idx=1,
+                budget_fn=lambda: False,
+                checkpoint_fn=lambda: None,
+                stage1_min_matches=6,
+            )
+            self.assertGreaterEqual(accepted, 2)
+            winner_gid = arch.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=6)["underdog_overall"][0]
+            winner = arch.genomes[winner_gid]
+            self.assertEqual(winner.mentality, 5)
+            self.assertTrue(any(c["instructions"].get("6") == 19 for c in winner.ip_cells[1:]))
+            arch.close()
 
 
 if __name__ == "__main__":
