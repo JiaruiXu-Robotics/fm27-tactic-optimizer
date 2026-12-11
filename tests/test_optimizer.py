@@ -729,6 +729,10 @@ class TestPublicReportAndPublisher(unittest.TestCase):
             self.assertIn('name="viewport"', html_txt)
             self.assertIn('href="exports/', html_txt)
             self.assertIn("https://github.com/example/fm27", html_txt)
+            self.assertIn("场均得分", html_txt)
+            self.assertIn("预期场均得分", html_txt)
+            self.assertIn("折合38轮", html_txt)
+            self.assertIn("看懂指标", html_txt)
             for content in (html_txt, md_txt):
                 self.assertNotIn(str(run_dir), content)
                 self.assertNotIn(str(docs_dir), content)

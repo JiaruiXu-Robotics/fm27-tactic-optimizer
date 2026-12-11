@@ -133,8 +133,10 @@ def generate_reports(
     md_lines.append("")
     md_lines.append("## 一、多情境冠军矩阵（重点：低 CA 越级以弱胜强）")
     md_lines.append("")
-    md_lines.append("| 情境定位 | 阵型变化 (有球→无球) | 弱队越级 PPG (±95%CI) | 弱队 xPts | 胜率 | 场均进/失球 | 均势 PPG | 强队 PPG | 换位人数 | 团队复杂度 | 导出文件 |")
-    md_lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    md_lines.append("> **30 秒看懂指标**：**弱队场均得分 (PPG)** 按赢3平1输0计算（越高越强，括号附折合38轮联赛积分与样本误差）；**预期得分 (xPts)** 与 **预期进/失球 (xG)** 基于真实射门机会质量过滤运气成分；**团队复杂度** 满分 49，越低越容易吃满熟练度。")
+    md_lines.append("")
+    md_lines.append("| 情境定位 | 阵型变化 (有球→无球) | 弱队场均得分 (PPG) | 折合38轮 | 预期得分 (xPts) | 胜率 | 场均进/失球 (预期) | 均势场均得分 | 强队场均得分 | 换位人数 | 团队复杂度 | 导出文件 |")
+    md_lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for row in champ_rows:
         u: TacticStats = row["u"]
         e: TacticStats = row["e"]
@@ -142,25 +144,25 @@ def generate_reports(
         g: TacticGenome = row["genome"]
         exp_name = row["export_path"].name if row["export_path"] else "-"
         exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
-        e_str = f"{e.ppg:.2f} ({e.matches}场)" if e.matches else "-"
-        f_str = f"{f.ppg:.2f} ({f.matches}场)" if f.matches else "-"
+        e_str = f"{e.ppg:.2f} 分 ({e.matches}场)" if e.matches else "-"
+        f_str = f"{f.ppg:.2f} 分 ({f.matches}场)" if f.matches else "-"
         md_lines.append(
             f"| **{row['spec'].title}** | `{g.shape_label}` | "
-            f"{u.ppg:.2f} (±{u.ppg_ci95:.2f}, {u.matches}场) | {u.xpts:.2f} | {u.win_rate*100:.1f}% | "
-            f"{u.gf_pg:.2f}/{u.ga_pg:.2f} (xG {u.xgf_pg:.2f}/{u.xga_pg:.2f}) | "
-            f"{e_str} | {f_str} | {g.phase_shift_count} | {row['comp'].team_raw} | {exp_cell} |"
+            f"{u.ppg:.2f} 分 (±{u.ppg_ci95:.2f}, {u.matches}场) | ≈{round(u.ppg * 38)}分 | {u.xpts:.2f} 分 | {u.win_rate*100:.1f}% | "
+            f"{u.gf_pg:.2f}/{u.ga_pg:.2f} (预期 {u.xgf_pg:.2f}/{u.xga_pg:.2f}) | "
+            f"{e_str} | {f_str} | {g.phase_shift_count} 人 | {row['comp'].team_raw}/49 | {exp_cell} |"
         )
     md_lines.append("")
 
     if best_vs_form:
         md_lines.append("## 二、AI 常见阵型对位克制表（弱队越级环境）")
         md_lines.append("")
-        md_lines.append("| 对手阵型 | 最佳应对冠军阵型 | 对应情境 ID | 弱队 PPG | 预期积分 xPts | 场均 xG 差 | 样本数 |")
+        md_lines.append("| 对手阵型 | 最佳应对冠军阵型 | 冠军 ID | 弱队场均得分 | 预期场均得分 | 场均预期净胜球 | 实测场次 |")
         md_lines.append("|---|---|---|---:|---:|---:|---:|")
         for form, (gid, st) in best_vs_form.items():
             g = archive.genomes[gid]
             md_lines.append(
-                f"| `{form}` | `{g.shape_label}` | `{gid[:8]}` | {st.ppg:.2f} | {st.xpts:.2f} | {st.xgd_pg:+.2f} | {st.matches} |"
+                f"| `{form}` | `{g.shape_label}` | `{gid[:8]}` | {st.ppg:.2f} 分 | {st.xpts:.2f} 分 | {st.xgd_pg:+.2f} | {st.matches} 场 |"
             )
         md_lines.append("")
 
@@ -187,8 +189,8 @@ def generate_reports(
             f"- **复杂度与换位**: 球队复杂度 `{comp.team_raw}/49` · 综合复杂度 `{comp.total_score_0_100}/100` · 无球换位 `{g.phase_shift_count}` 人 · 无球后卫线 `{g.oop_defenders_count}` 人"
         )
         md_lines.append(
-            f"- **三档实测**: 弱队越级 PPG **{u.ppg:.2f}** (xPts {u.xpts:.2f}, {u.matches}场) | "
-            f"均势 PPG **{e.ppg:.2f}** ({e.matches}场) | 强队 PPG **{f.ppg:.2f}** ({f.matches}场)"
+            f"- **三档实测**: 弱队越级 场均 **{u.ppg:.2f} 分** (折合38轮≈{round(u.ppg * 38)}分, 预期 {u.xpts:.2f} 分, {u.matches}场) | "
+            f"均势 场均 **{e.ppg:.2f} 分** ({e.matches}场) | 强队 场均 **{f.ppg:.2f} 分** ({f.matches}场)"
         )
         md_lines.append(f"- **比赛心态**: {MENTALITY_LABELS.get(g.mentality, g.mentality)}")
         ti_items = _ti_summary_lines(g, domain)
@@ -233,12 +235,12 @@ def generate_reports(
         html_rows.append(
             f"<tr><td><b>{esc(row['spec'].title)}</b><br><small>{esc(row['spec'].description)}</small></td>"
             f"<td><code>{esc(g.shape_label)}</code></td>"
-            f"<td><b>{u.ppg:.2f}</b> ± {u.ppg_ci95:.2f}<br><small>{u.matches} 场 · xPts {u.xpts:.2f}</small></td>"
+            f"<td><b>{u.ppg:.2f} 分/场</b> (±{u.ppg_ci95:.2f})<br><small>实测 {u.matches} 场 · 折合38轮≈{round(u.ppg * 38)}分 · 预期 {u.xpts:.2f} 分</small></td>"
             f"<td>{u.win_rate*100:.1f}%</td>"
-            f"<td>{u.gf_pg:.2f} / {u.ga_pg:.2f}<br><small>xG {u.xgf_pg:.2f} / {u.xga_pg:.2f}</small></td>"
-            f"<td>{f'{e.ppg:.2f} ({e.matches})' if e.matches else '-'}</td>"
-            f"<td>{f'{f.ppg:.2f} ({f.matches})' if f.matches else '-'}</td>"
-            f"<td>{g.phase_shift_count} 人 / 复杂度 {row['comp'].team_raw}</td>"
+            f"<td>{u.gf_pg:.2f} / {u.ga_pg:.2f}<br><small>预期进/失球 {u.xgf_pg:.2f} / {u.xga_pg:.2f}</small></td>"
+            f"<td>{f'{e.ppg:.2f} 分 ({e.matches}场)' if e.matches else '-'}</td>"
+            f"<td>{f'{f.ppg:.2f} 分 ({f.matches}场)' if f.matches else '-'}</td>"
+            f"<td>换位 {g.phase_shift_count} 人 / 复杂度 {row['comp'].team_raw}/49</td>"
             f"<td>{exp_td}</td></tr>"
         )
 
@@ -247,8 +249,8 @@ def generate_reports(
         g = archive.genomes[gid]
         opp_rows.append(
             f"<tr><td><code>{esc(form)}</code></td><td><code>{esc(g.shape_label)}</code></td>"
-            f"<td><code>{esc(gid[:8])}</code></td><td><b>{st.ppg:.2f}</b></td><td>{st.xpts:.2f}</td>"
-            f"<td>{st.xgd_pg:+.2f}</td><td>{st.matches}</td></tr>"
+            f"<td><code>{esc(gid[:8])}</code></td><td><b>{st.ppg:.2f} 分</b></td><td>{st.xpts:.2f} 分</td>"
+            f"<td>{st.xgd_pg:+.2f}</td><td>{st.matches} 场</td></tr>"
         )
 
     detail_blocks = []
@@ -290,7 +292,7 @@ def generate_reports(
     top_row = champ_rows[0] if champ_rows else None
     leader_kpi_val = esc(top_row["genome"].shape_label) if top_row else "筛选中"
     leader_kpi_sub = (
-        f"弱队 PPG {top_row['u'].ppg:.2f} · xPts {top_row['u'].xpts:.2f} ({top_row['u'].matches} 场)"
+        f"场均 {top_row['u'].ppg:.2f} 分 (折合38轮≈{round(top_row['u'].ppg * 38)}分) · 预期 {top_row['u'].xpts:.2f} 分 · {top_row['u'].matches} 场"
         if top_row
         else "等待首批样本"
     )
@@ -344,6 +346,11 @@ code{{background:#0b1220;padding:2px 6px;border-radius:4px;color:#38bdf8;font-si
 .repo-link{{color:#38bdf8;text-decoration:none;font-weight:600;margin-left:8px}}
 .repo-link:hover{{text-decoration:underline}}
 .muted,small{{color:#94a3b8}}
+.guide{{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px 16px;margin:0 0 20px}}
+.guide summary{{cursor:pointer;font-weight:700;color:#93c5fd;font-size:14px;outline:none}}
+.guide-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:12px}}
+.guide-item{{background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px 12px;font-size:12.5px;color:#cbd5e1}}
+.guide-item b{{color:#f8fafc}}
 </style>
 </head>
 <body><div class="wrap">
@@ -357,14 +364,24 @@ code{{background:#0b1220;padding:2px 6px;border-radius:4px;color:#38bdf8;font-si
 <div class="meta">
   <b>最近同步时间:</b> {esc(now_str)}{meta_extra}
 </div>
+<details open class="guide">
+  <summary>📖 30 秒看懂指标说明（大白话版，点此可折叠）</summary>
+  <div class="guide-grid">
+    <div class="guide-item"><b>场均得分（原 PPG）</b><br>赢 3 分、平 1 分、输 0 分的每场平均拿分，<b>越高越强</b>；旁边已直接折算成<b>38 轮联赛总积分</b>，<code>±误差</code>随实测场次增多而缩小。</div>
+    <div class="guide-item"><b>预期场均得分（原 xPts）</b><br>按每场真实射门机会质量算出的“应得分数”，能过滤门柱/神扑等运气成分，在中期选阵时比只看比分更稳。</div>
+    <div class="guide-item"><b>预期进 / 失球与预期净胜球（原 xG / xGA / xGD）</b><br>按机会质量估算每场应该进几个、丢几个；<b>预期净胜球越偏正</b>，说明场面越占优。</div>
+    <div class="guide-item"><b>无球换位 & 战术复杂度（满分 49）</b><br>攻防切换时有多少人需要大跨度换位；复杂度越低，低 CA 球队越容易在训练里快速练满战术熟练度。</div>
+    <div class="guide-item"><b>弱队越级测试标准</b><br>用标准化低 CA 班底（全队人均比 AI 对手低约 <b>15~20 CA</b> / 全员面板属性低约 1.5 点），打 12 种内置主流 AI 阵型、主客场各半。</div>
+  </div>
+</details>
 <h2>一、多情境冠军矩阵（弱队低 CA 越级为核心）</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>情境定位</th><th>阵型变化</th><th>弱队 PPG (±95%CI)</th><th>胜率</th><th>进/失球 (xG)</th><th>均势 PPG</th><th>强队 PPG</th><th>换位 / 复杂度</th><th>导出文件</th></tr></thead>
+<thead><tr><th>情境定位</th><th>阵型变化</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th><th title="双方阵容能力相近时的场均拿分">均势场均得分</th><th title="我方强于对手破大巴时的场均拿分">强队场均得分</th><th title="攻防转换需换位人数 / 团队复杂度（满分49，越低越容易练满熟练度）">无球换位 / 复杂度</th><th>战术文件</th></tr></thead>
 <tbody>{''.join(html_rows)}</tbody>
 </table></div>
 <h2>二、AI 常见阵型对位克制表（弱队越级）</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>对手阵型</th><th>最佳应对阵型</th><th>冠军 ID</th><th>弱队 PPG</th><th>xPts</th><th>xGD/场</th><th>样本数</th></tr></thead>
+<thead><tr><th>对手阵型</th><th>最佳应对阵型</th><th>冠军 ID</th><th>弱队场均得分</th><th title="按每场射门机会质量估算的应得分数，过滤运气成分">预期场均得分</th><th title="每场创造预期进球减去送出预期失球，越偏正说明场面越占优">场均预期净胜球</th><th>实测场次</th></tr></thead>
 <tbody>{''.join(opp_rows)}</tbody>
 </table></div>
 <h2>三、各冠军战术详细配置</h2>
