@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ from typing import Any, Sequence
 
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 from optimizer.genome import CatalogDomain
-from optimizer.report import generate_reports
+import optimizer.report as report_mod
 
 
 DEFAULT_OPTIMIZER_ROOT = Path(__file__).resolve().parents[1]
@@ -183,7 +184,7 @@ def publish_run_to_docs(
 
         resolved_repo_url = repo_url or detect_github_repo_url(eff_repo)
         summary = _build_live_summary(archive, total_matches, total_genomes)
-        md_path, html_path = generate_reports(
+        md_path, html_path = report_mod.generate_reports(
             archive,
             domain,
             docs_dir,
@@ -279,11 +280,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    global report_mod
     args = parse_args(argv)
     _disable_console_quick_edit()
     interval_sec = max(0.0, float(args.watch_minutes) * 60.0)
     try:
         while True:
+            if interval_sec > 0.0:
+                report_mod = importlib.reload(report_mod)
             res = publish_run_to_docs(
                 args.run_dir,
                 args.docs_dir,
