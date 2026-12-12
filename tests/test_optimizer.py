@@ -1298,6 +1298,203 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             shapes.add(mutated.shape_label)
         self.assertGreaterEqual(len(shapes), 15)
 
+    def test_backfill_promising_candidates_rescues_stranded_winner(self) -> None:
+        base0 = build_initial_seeds(self.domain)[0]
+        champ_g = validate_and_repair(
+            TacticGenome(4, dict(base0.instructions), base0.ip_cells, base0.oop_cells),
+            self.domain,
+        )
+        stranded_g = validate_and_repair(
+            TacticGenome(6, dict(base0.instructions), base0.ip_cells, base0.oop_cells),
+            self.domain,
+        )
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        class MockRescueBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                rows = []
+                for job in jobs:
+                    g = genomes_by_id[job["genome_id"]]
+                    is_stranded = g.genome_id == stranded_g.genome_id
+                    rows.append({
+                        "genome_id": job["genome_id"],
+                        "tier": job["tier"],
+                        "opponent_id": job["opponent_id"],
+                        "opponent_formation": opp_map[job["opponent_id"]].formation_group,
+                        "venue": job["venue"],
+                        "seed": int(job["seed"]),
+                        "goals_for": 2 if is_stranded else 1,
+                        "goals_against": 1,
+                        "xg_for": 2.0 if is_stranded else 1.2,
+                        "xg_against": 1.2,
+                        "shots_for": 14 if is_stranded else 10,
+                        "shots_against": 9,
+                        "possession_for": 0.52,
+                        "native_elapsed_s": 0.01,
+                    })
+                return rows
+
+        cfg = ModeConfig(
+            name="test_rescue",
+            stage1_matches=24,
+            stage2_matches=96,
+            stage2b_matches=200,
+            evolve_gens=1,
+            gen_offspring=4,
+            refine_niches=1,
+            refine_rounds=1,
+            refine_max_neighbors=4,
+            refine_screen_matches=24,
+            refine_confirm_matches=72,
+            final_per_tier=12,
+            default_max_hours=0.0,
+            default_max_matches=0,
+            marathon_cycle_gens=1,
+            random_immigrants_per_gen=0,
+            default_report_interval_min=0.0,
+            pi_refine_rounds=0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt_rescue.db")
+            cid = arch.register_genome(champ_g, "seed", 0)
+            sid = arch.register_genome(stranded_g, "refinepi_underdog_overall_c1r2", 901)
+            bridge = MockRescueBridge(self.domain)
+
+            sched_260 = build_schedule(opps, "underdog", 260, base_seed=100000)
+            sched_96 = build_schedule(opps, "underdog", 96, base_seed=510000)
+            backfill_sched = build_schedule(opps, "underdog", 200, base_seed=100000)
+            arch.record_matches(
+                bridge.evaluate_jobs([{"genome_id": cid, **s} for s in sched_260], arch.genomes, opp_map, Path(tmp))
+            )
+            arch.record_matches(
+                bridge.evaluate_jobs([{"genome_id": sid, **s} for s in sched_96], arch.genomes, opp_map, Path(tmp))
+            )
+
+            before_niches = arch.compute_niches([PRIMARY_UNDERDOG_NICHES[0]], min_matches_override=24)
+            self.assertEqual(before_niches["underdog_overall"][0], cid)
+
+            run_multi_round_refinement(
+                bridge=bridge,
+                archive=arch,
+                opponents=opps,
+                opponents_by_id=opp_map,
+                niches_to_refine=[PRIMARY_UNDERDOG_NICHES[0]],
+                cfg=cfg,
+                work_dir=Path(tmp),
+                rng=random.Random(7),
+                cycle_idx=2,
+                budget_fn=lambda: False,
+                checkpoint_fn=lambda: None,
+                stage1_min_matches=24,
+                backfill_schedule=backfill_sched,
+            )
+            self.assertGreaterEqual(len(arch.rows_for(sid, "underdog")), 200)
+            after_niches = arch.compute_niches([PRIMARY_UNDERDOG_NICHES[0]], min_matches_override=24)
+            self.assertEqual(after_niches["underdog_overall"][0], sid)
+            arch.close()
+
+    def test_marathon_cycle_evo_target_resume_finishes_in_progress_gen(self) -> None:
+        from optimizer.search import run_optimization
+
+        seeds = build_initial_seeds(self.domain)
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS[:4]]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        class MockMarathonResumeBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+                self.workers = 2
+
+            def load_or_build_opponent_pool(self):
+                return opps
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                return [
+                    {
+                        "genome_id": j["genome_id"],
+                        "tier": j["tier"],
+                        "opponent_id": j["opponent_id"],
+                        "opponent_formation": opp_map[j["opponent_id"]].formation_group,
+                        "venue": j["venue"],
+                        "seed": int(j["seed"]),
+                        "goals_for": 1,
+                        "goals_against": 1,
+                        "xg_for": 1.1,
+                        "xg_against": 1.1,
+                        "shots_for": 10,
+                        "shots_against": 10,
+                        "possession_for": 0.50,
+                        "native_elapsed_s": 0.01,
+                    }
+                    for j in jobs
+                ]
+
+            def export_fmf(self, genome, out_path, name):
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b"FMF_MOCK")
+                return {"native_roundtrip_verified": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run_resume"
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            sched_s1 = build_schedule(opps, "underdog", 24, base_seed=100000)
+            for s in seeds:
+                gid = arch.register_genome(s, "seed", 0)
+                arch.record_matches([
+                    {
+                        "genome_id": gid, "tier": sl["tier"], "opponent_id": sl["opponent_id"],
+                        "opponent_formation": sl["opponent_formation"], "venue": sl["venue"], "seed": sl["seed"],
+                        "goals_for": 1, "goals_against": 1, "xg_for": 1.1, "xg_against": 1.1,
+                        "shots_for": 10, "shots_against": 10, "possession_for": 0.50, "native_elapsed_s": 0.01,
+                    }
+                    for sl in sched_s1
+                ])
+            arch.set_meta("last_cycle", 1)
+            arch.set_meta("last_generation", 5)
+            arch.register_genome(mutate(seeds[0], self.domain, random.Random(99)), "evo_gen6", 6)
+            arch.close()
+
+            def arch_check_cycle() -> int:
+                ro = OptimizerArchive(run_dir / "optimizer.db", read_only=True)
+                try:
+                    return int(ro.get_meta("last_cycle", 0))
+                finally:
+                    ro.close()
+
+            def fake_budget(*args, **kwargs):
+                return arch_check_cycle() >= 2
+
+            ns = parse_args([
+                "--mode", "marathon",
+                "--resume", str(run_dir),
+                "--workers", "2",
+                "--priority", "normal",
+                "--report-interval-minutes", "0",
+            ])
+            with (
+                patch("optimizer.search.EngineBridge", return_value=MockMarathonResumeBridge(self.domain)),
+                patch("optimizer.search.is_steam_running", return_value=True),
+                patch("optimizer.search.apply_process_priority", return_value="normal"),
+                patch("optimizer.search.disable_console_quick_edit", return_value=False),
+                patch("optimizer.search.run_multi_round_refinement", return_value=0) as mock_ref,
+                patch("optimizer.search.is_budget_exhausted", side_effect=fake_budget),
+            ):
+                run_optimization(ns)
+
+            self.assertEqual(mock_ref.call_count, 1)
+            arch_after = OptimizerArchive(run_dir / "optimizer.db", read_only=True)
+            try:
+                self.assertEqual(arch_after.get_meta("last_cycle"), 2)
+                self.assertEqual(arch_after.get_meta("last_generation"), 6)
+                self.assertEqual(arch_after.get_meta("cycle_evo_target"), 11)
+            finally:
+                arch_after.close()
+
 
 if __name__ == "__main__":
     unittest.main()

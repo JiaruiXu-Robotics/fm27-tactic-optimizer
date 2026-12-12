@@ -607,6 +607,71 @@ def _run_evolution_generation(
         )
 
 
+def _backfill_promising_candidates(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents_by_id: dict[str, OpponentPreset],
+    niches_to_refine: Sequence[NicheSpec],
+    backfill_schedule: Sequence[dict[str, Any]],
+    work_dir: Path,
+    cycle_idx: int,
+    stage1_min_matches: int,
+    min_confirm_matches: int,
+    cooldown_seconds: float,
+    budget_fn: Callable[[], bool],
+    checkpoint_fn: Callable[[], None],
+) -> list[str]:
+    """Promote and backfill stranded >=confirm_n candidates whose score beats the validated niche champion."""
+    if not backfill_schedule or budget_fn():
+        return []
+    target_matches = len(backfill_schedule)
+    min_candidate_matches = max(1, min(int(min_confirm_matches), target_matches))
+    niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
+
+    promote_gids: list[str] = []
+    seen: set[str] = set()
+    for spec in niches_to_refine:
+        if spec.key not in niches:
+            continue
+        _, champ_score, _ = niches[spec.key]
+        best_gid: str | None = None
+        best_score = champ_score
+        for gid, g in archive.genomes.items():
+            if not spec.eligible(g):
+                continue
+            st = archive.stats_for(gid, "underdog")
+            if st.matches < min_candidate_matches or st.matches >= target_matches:
+                continue
+            sc = spec.objective(st)
+            if sc > best_score:
+                best_score = sc
+                best_gid = gid
+        if best_gid and best_gid not in seen:
+            seen.add(best_gid)
+            promote_gids.append(best_gid)
+
+    if not promote_gids:
+        return []
+
+    print(
+        f"[BackfillPromising-C{cycle_idx}] 发现 {len(promote_gids)} 套高分待补测候选 "
+        f"({', '.join(g[:8] for g in promote_gids)})，补齐至 {target_matches} 场...",
+        flush=True,
+    )
+    _evaluate_missing(
+        bridge,
+        archive,
+        opponents_by_id,
+        promote_gids,
+        backfill_schedule,
+        work_dir,
+        f"Cycle{cycle_idx}-BackfillPromising",
+        cooldown_seconds=cooldown_seconds,
+    )
+    checkpoint_fn()
+    return promote_gids
+
+
 def run_multi_round_refinement(
     bridge: EngineBridge,
     archive: OptimizerArchive,
@@ -630,6 +695,22 @@ def run_multi_round_refinement(
     screen_n = eff_screen_matches if eff_screen_matches is not None else cfg.refine_screen_matches
     confirm_n = eff_confirm_matches if eff_confirm_matches is not None else cfg.refine_confirm_matches
     max_nbrs = eff_max_neighbors if eff_max_neighbors is not None else cfg.refine_max_neighbors
+
+    if backfill_schedule:
+        _backfill_promising_candidates(
+            bridge=bridge,
+            archive=archive,
+            opponents_by_id=opponents_by_id,
+            niches_to_refine=niches_to_refine,
+            backfill_schedule=backfill_schedule,
+            work_dir=work_dir,
+            cycle_idx=cycle_idx,
+            stage1_min_matches=stage1_min_matches,
+            min_confirm_matches=screen_n + confirm_n,
+            cooldown_seconds=cooldown_seconds,
+            budget_fn=budget_fn,
+            checkpoint_fn=checkpoint_fn,
+        )
 
     niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
     refined_gids: set[str] = set()
@@ -766,23 +847,27 @@ def run_multi_round_refinement(
                     print(f"[{stage_tag}-{spec.key} C{cycle_idx}R{rnd}] 复测未通过显著性阈值，停止本阶段精修", flush=True)
                     break
 
+        def _maybe_backfill(target_gid: str, prev_gid: str, stage_tag: str) -> None:
+            if target_gid != prev_gid and backfill_schedule and not budget_fn():
+                _evaluate_missing(
+                    bridge,
+                    archive,
+                    opponents_by_id,
+                    [target_gid],
+                    backfill_schedule,
+                    work_dir,
+                    f"{stage_tag}-{spec.key}-C{cycle_idx}-Backfill",
+                    cooldown_seconds=cooldown_seconds,
+                )
+                checkpoint_fn()
+
         first_focus = "structure" if cfg.pi_refine_rounds > 0 else "all"
         _refine_stage("Refine", first_focus, cfg.refine_rounds, 200000, 300000)
+        _maybe_backfill(cur_gid, start_gid, "Refine")
+        post_refine_gid = cur_gid
         if cfg.pi_refine_rounds > 0 and not budget_fn():
             _refine_stage("RefinePI", "pi", cfg.pi_refine_rounds, 400000, 450000)
-
-        if cur_gid != start_gid and backfill_schedule and not budget_fn():
-            _evaluate_missing(
-                bridge,
-                archive,
-                opponents_by_id,
-                [cur_gid],
-                backfill_schedule,
-                work_dir,
-                f"Refine-{spec.key}-C{cycle_idx}-Backfill",
-                cooldown_seconds=cooldown_seconds,
-            )
-            checkpoint_fn()
+            _maybe_backfill(cur_gid, post_refine_gid, "RefinePI")
 
     return accepted_count
 
@@ -958,9 +1043,22 @@ def run_optimization(args: argparse.Namespace) -> Path:
             while not budget_exhausted(0.95):
                 cycle_idx += 1
                 checkpointer.cycle = cycle_idx
-                print(f"\n=== Marathon 第 {cycle_idx} 轮启动 ===", flush=True)
+                cycle_evo_target = archive.get_meta("cycle_evo_target")
+                if cycle_evo_target is None:
+                    next_evo_origin = f"evo_gen{gen_idx + 1}"
+                    has_in_progress_gen = gen_idx > 0 and any(
+                        meta.get("origin") == next_evo_origin for meta in archive.genome_meta.values()
+                    )
+                    cycle_evo_target = gen_idx + (1 if has_in_progress_gen else cfg.marathon_cycle_gens)
+                    archive.set_meta("cycle_evo_target", int(cycle_evo_target))
+                else:
+                    cycle_evo_target = int(cycle_evo_target)
+                print(
+                    f"\n=== Marathon 第 {cycle_idx} 轮启动 (进化目标代数: G{cycle_evo_target}, 当前已完成: G{gen_idx}) ===",
+                    flush=True,
+                )
 
-                for _ in range(cfg.marathon_cycle_gens):
+                while gen_idx < cycle_evo_target:
                     if budget_exhausted(0.90):
                         break
                     gen_idx += 1
@@ -1028,6 +1126,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                         )
 
                 archive.set_meta("last_cycle", cycle_idx)
+                archive.set_meta("cycle_evo_target", gen_idx + cfg.marathon_cycle_gens)
                 checkpointer.maybe_publish(force=True)
         else:
             # ---------------- STANDARD FINITE MODE (smoke / quick / full) ----------------
