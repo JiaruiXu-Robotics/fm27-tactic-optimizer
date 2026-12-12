@@ -215,6 +215,8 @@ class EngineBridge:
         work_dir: Path,
         *,
         cleanup_logs: bool = True,
+        batch_retries: int = 2,
+        retry_delay: float = 2.0,
     ) -> list[dict[str, Any]]:
         """Run a batch of match jobs in a single DesktopWarmRunner pass for maximum worker reuse."""
         if not jobs:
@@ -263,9 +265,12 @@ class EngineBridge:
 
         results: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
+        completed_keys: set[str] = set()
 
         def on_result(run: dict[str, Any]) -> None:
             key = f"{run['variant']}"
+            if key in completed_keys:
+                return
             job, tested_side = meta_by_key[key]
             if run.get("failed") or not run.get("verified"):
                 failures.append({"job": dict(job), "run": run})
@@ -273,6 +278,7 @@ class EngineBridge:
             score = run["result"]["score"]
             teams = run["statistics"]["teams"]
             opp = opponents_by_id[str(job["opponent_id"])]
+            completed_keys.add(key)
             results.append(
                 {
                     "genome_id": str(job["genome_id"]),
@@ -292,9 +298,36 @@ class EngineBridge:
                 }
             )
 
-        runner = self._runner_cls(self.engine_root, self.workers, retries=0, host=self.host_path)
+        remaining_tasks = list(tasks)
+        total_attempts = max(1, int(batch_retries) + 1)
         try:
-            runner.run(tasks, on_result)
+            for attempt in range(total_attempts):
+                failures.clear()
+                runner = self._runner_cls(self.engine_root, self.workers, retries=0, host=self.host_path)
+                try:
+                    runner.run(remaining_tasks, on_result)
+                    break
+                except (PermissionError, OSError, json.JSONDecodeError) as exc:
+                    remaining_tasks = [t for t in tasks if t["key"] not in completed_keys]
+                    if not remaining_tasks:
+                        break
+                    if attempt + 1 >= total_attempts:
+                        raise
+                    print(
+                        f"[BatchRetry] 第 {attempt + 1}/{total_attempts} 次批处理遇到瞬时文件锁/读取异常 "
+                        f"({exc})，{retry_delay:.1f}s 后仅重试剩余 {len(remaining_tasks)} 场...",
+                        flush=True,
+                    )
+                    # Assign fresh log paths so lingering locks on old .worker_done files cannot collide
+                    retried_tasks: list[dict[str, Any]] = []
+                    for t in remaining_tasks:
+                        old_path = Path(t["path"])
+                        new_t = dict(t)
+                        new_t["path"] = old_path.with_name(f"{old_path.stem}_r{attempt + 1}.jsonl")
+                        retried_tasks.append(new_t)
+                    remaining_tasks = retried_tasks
+                    if retry_delay > 0:
+                        time.sleep(retry_delay)
         finally:
             if failures:
                 failed_dir.mkdir(parents=True, exist_ok=True)

@@ -648,6 +648,87 @@ class TestExportResilience(unittest.TestCase):
         with patch("optimizer.engine_bridge.subprocess.run", return_value=FakeCompleted(0, gbk_present)):
             self.assertTrue(is_steam_running())
 
+    def test_evaluate_jobs_retries_transient_permission_error(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+        opp = OpponentPreset("opp_retry", "4-2-3-1", "a.tac", {})
+        opp_map = {opp.opponent_id: opp}
+        genomes_by_id = {seed_g.genome_id: seed_g}
+
+        class StubSrv:
+            def encode_scenario(self, scenario):
+                return b"BIN"
+
+        seen_paths: list[list[str]] = []
+
+        class FlakyRunner:
+            attempt_no = 0
+
+            def __init__(self, root, workers, retries=0, host=None) -> None:
+                pass
+
+            def run(self, tasks, on_result) -> None:
+                FlakyRunner.attempt_no += 1
+                seen_paths.append([Path(t["path"]).name for t in tasks])
+                for idx, task in enumerate(tasks):
+                    if FlakyRunner.attempt_no == 1 and idx == 1:
+                        raise PermissionError("[Errno 13] Permission denied: 'm_00001.jsonl.worker_done'")
+                    on_result({
+                        "variant": task["variant"],
+                        "failed": False,
+                        "verified": True,
+                        "result": {"score": [2, 1]},
+                        "statistics": {
+                            "teams": [
+                                {"xg": 1.6, "shots": 11, "possession": 0.48},
+                                {"xg": 0.9, "shots": 8, "possession": 0.52},
+                            ]
+                        },
+                        "native_elapsed_seconds": 0.1,
+                    })
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = object.__new__(EngineBridge)
+            bridge.engine_root = Path(tmp)
+            bridge.workers = 2
+            bridge.host_path = Path(tmp) / "host.exe"
+            bridge.position_names = {}
+            bridge._srv = StubSrv()
+            bridge._runner_cls = FlakyRunner
+            bridge.build_scenario = lambda g, o, tier, venue: ({}, 0)
+
+            jobs = [
+                {"genome_id": seed_g.genome_id, "tier": "underdog", "opponent_id": opp.opponent_id, "venue": "H", "seed": 1},
+                {"genome_id": seed_g.genome_id, "tier": "underdog", "opponent_id": opp.opponent_id, "venue": "A", "seed": 2},
+            ]
+            sleeps: list[float] = []
+            with patch("optimizer.engine_bridge.time.sleep", side_effect=lambda s: sleeps.append(s)):
+                res = bridge.evaluate_jobs(jobs, genomes_by_id, opp_map, Path(tmp), batch_retries=2, retry_delay=0.05)
+
+            self.assertEqual(len(res), 2)
+            self.assertEqual([r["seed"] for r in res], [1, 2])
+            self.assertEqual(sleeps, [0.05])
+            self.assertEqual(seen_paths[0], ["m_00000.jsonl", "m_00001.jsonl"])
+            self.assertEqual(seen_paths[1], ["m_00001_r1.jsonl"])
+
+            class AlwaysLockRunner:
+                calls = 0
+
+                def __init__(self, root, workers, retries=0, host=None) -> None:
+                    pass
+
+                def run(self, tasks, on_result) -> None:
+                    AlwaysLockRunner.calls += 1
+                    raise PermissionError("persistent lock")
+
+            bridge._runner_cls = AlwaysLockRunner
+            sleeps2: list[float] = []
+            with patch("optimizer.engine_bridge.time.sleep", side_effect=lambda s: sleeps2.append(s)):
+                with self.assertRaises(PermissionError):
+                    bridge.evaluate_jobs(jobs, genomes_by_id, opp_map, Path(tmp), batch_retries=2, retry_delay=0.05)
+            self.assertEqual(AlwaysLockRunner.calls, 3)
+            self.assertEqual(sleeps2, [0.05, 0.05])
+
 
 class TestPublicReportAndPublisher(unittest.TestCase):
     def test_archive_read_only_mode(self) -> None:
