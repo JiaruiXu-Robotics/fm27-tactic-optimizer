@@ -16,20 +16,29 @@ from optimizer.archive import PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 from optimizer.complexity import compute_complexity_from_dicts
 from optimizer.engine_bridge import EngineBridge, is_steam_running
 from optimizer.genome import (
+    _CLASSIC_CORE_SINGLE_FORMATIONS,
+    _CURATED_CLASSIC_DUAL_PAIRS,
     _DUAL_PHASE_ARCHETYPES,
     _PI_BUNDLE_SPECS,
     _STYLE_TI_OVERRIDES,
+    FORMATION_FAMILY_SPECS,
     CatalogDomain,
     TacticGenome,
     _build_random_phase_cells,
+    _core_formation_pair_entries,
+    build_fair_formation_candidate,
     build_initial_seeds,
     build_random_diverse_genome,
+    compute_formation_coverage_stats,
     crossover,
+    enumerate_symmetric_formations,
     generate_refinement_neighbors,
     mutate,
+    select_uncovered_formation_candidates,
     validate_and_repair,
 )
 from optimizer.publisher import publish_run_to_docs
+from optimizer.report import generate_reports
 from optimizer.scoring import aggregate_matches, calc_xpts, paired_comparison
 from optimizer.search import (
     MODE_PRESETS,
@@ -1508,6 +1517,209 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 "underdog_high_scoring",
             ],
         )
+
+    def test_symmetric_enumeration_and_curated_classic_legality(self) -> None:
+        enum = enumerate_symmetric_formations()
+        self.assertEqual(len(enum["all"]), 1526)
+        self.assertEqual(len(enum["realistic_oop"]), 512)
+        self.assertEqual(len(enum["realistic_ip"]), 662)
+        self.assertEqual(len(enum["exotic"]), 864)
+
+        rng = random.Random(101)
+        for label, pos in _CLASSIC_CORE_SINGLE_FORMATIONS:
+            self.assertEqual(len(set(pos)), 10, label)
+            cand = build_fair_formation_candidate(pos, pos, self.domain, rng)
+            self.assertEqual(frozenset(cand.ip_positions[1:]), frozenset(pos), label)
+            self.assertEqual(frozenset(cand.oop_positions[1:]), frozenset(pos), label)
+
+        for label, ip_pos, oop_pos in _CURATED_CLASSIC_DUAL_PAIRS:
+            self.assertEqual(len(set(ip_pos)), 10, label)
+            self.assertEqual(len(set(oop_pos)), 10, label)
+            cand = build_fair_formation_candidate(ip_pos, oop_pos, self.domain, rng)
+            self.assertEqual(frozenset(cand.ip_positions[1:]), frozenset(ip_pos), label)
+            self.assertEqual(frozenset(cand.oop_positions[1:]), frozenset(oop_pos), label)
+
+    def test_uncovered_formation_selector_tiers_and_no_duplicates(self) -> None:
+        rng = random.Random(2027)
+        seeds = build_initial_seeds(self.domain)
+        ref_elite = TacticGenome(
+            mentality=6,
+            instructions=dict(seeds[0].instructions),
+            ip_cells=seeds[0].ip_cells,
+            oop_cells=seeds[0].oop_cells,
+        )
+        existing = list(seeds)
+        seen_pairs = {(frozenset(g.ip_positions[1:]), frozenset(g.oop_positions[1:])) for g in existing}
+
+        first_batch = select_uncovered_formation_candidates(
+            existing,
+            self.domain,
+            rng,
+            count=20,
+            reference_elites=[ref_elite],
+        )
+        self.assertEqual(len(first_batch), 20)
+        self.assertTrue(all(tag == "sweep_core" for tag, _ in first_batch))
+        for _, cand in first_batch:
+            pair = (frozenset(cand.ip_positions[1:]), frozenset(cand.oop_positions[1:]))
+            self.assertNotIn(pair, seen_pairs)
+            seen_pairs.add(pair)
+            existing.append(cand)
+
+        # Drain rest of Tier 1 core and confirm transition into Tier 2 realistic OOP/IP
+        drained_tags: list[str] = []
+        for _ in range(4):
+            more = select_uncovered_formation_candidates(
+                existing,
+                self.domain,
+                rng,
+                count=25,
+                reference_elites=[ref_elite],
+            )
+            self.assertEqual(len(more), 25)
+            for tag, cand in more:
+                drained_tags.append(tag)
+                pair = (frozenset(cand.ip_positions[1:]), frozenset(cand.oop_positions[1:]))
+                self.assertNotIn(pair, seen_pairs)
+                seen_pairs.add(pair)
+                existing.append(cand)
+        self.assertTrue(any(t in ("sweep_oop", "sweep_ip") for t in drained_tags))
+
+        # Test Tier 3 cross-matrix and Tier 4 exotic fallback using fast synthetic stubs
+        enum = enumerate_symmetric_formations()
+        core_pairs = _core_formation_pair_entries()
+
+        class _StubShapeGenome:
+            def __init__(self, idx: int, ip: tuple[str, ...], oop: tuple[str, ...]) -> None:
+                self.genome_id = f"stub_{idx}"
+                self.ip_positions = ["GK"] + list(ip)
+                self.oop_positions = ["GK"] + list(oop)
+
+        all_covered_stubs = [
+            _StubShapeGenome(i, ip, oop)
+            for i, (ip, oop) in enumerate(core_pairs + [(p, p) for p in enum["realistic_ip"] + enum["realistic_oop"]])
+        ]
+        cross_pick = select_uncovered_formation_candidates(
+            all_covered_stubs,
+            self.domain,
+            rng,
+            count=3,
+            top_ip_shapes=list(enum["realistic_ip"][:4]),
+            top_oop_shapes=list(enum["realistic_oop"][:4]),
+        )
+        self.assertEqual(len(cross_pick), 3)
+        self.assertTrue(all(t == "sweep_cross" for t, _ in cross_pick))
+
+        all_sym_stubs = [
+            _StubShapeGenome(i, ip, oop)
+            for i, (ip, oop) in enumerate(core_pairs + [(p, p) for p in enum["all"]])
+        ]
+        asym_pick = select_uncovered_formation_candidates(all_sym_stubs, self.domain, rng, count=4)
+        self.assertEqual(len(asym_pick), 4)
+        self.assertTrue(all(t == "sweep_asym" for t, _ in asym_pick))
+
+    def test_select_diverse_elites_includes_family_quotas(self) -> None:
+        rng = random.Random(303)
+        back5_oop = ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR")
+        p_4231 = ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST")
+        p_433 = ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR")
+        p_3421 = ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AMCL", "AMCR", "ST")
+        enum_ips = enumerate_symmetric_formations()["realistic_ip"][:10]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "div.db")
+            gids_5back: list[str] = []
+            for i in range(8):
+                g = build_fair_formation_candidate(enum_ips[i], back5_oop, self.domain, rng)
+                gid = arch.register_genome(g, "seed", 0)
+                gids_5back.append(gid)
+                arch.record_matches([
+                    {
+                        "genome_id": gid, "tier": "underdog", "opponent_id": f"opp{j}",
+                        "opponent_formation": "4-2-3-1", "venue": "H", "seed": 1000 + j,
+                        "goals_for": 2, "goals_against": 0, "xg_for": 2.1, "xg_against": 0.4,
+                        "shots_for": 15, "shots_against": 4, "possession_for": 0.55, "native_elapsed_s": 0.01,
+                    }
+                    for j in range(12)
+                ])
+
+            fam_gids: dict[str, str] = {}
+            for key, pos in (("4231", p_4231), ("433", p_433), ("3421", p_3421)):
+                g = build_fair_formation_candidate(pos, pos, self.domain, rng)
+                gid = arch.register_genome(g, "sweep_core", 1)
+                fam_gids[key] = gid
+                arch.record_matches([
+                    {
+                        "genome_id": gid, "tier": "underdog", "opponent_id": f"opp{j}",
+                        "opponent_formation": "4-2-3-1", "venue": "H", "seed": 1000 + j,
+                        "goals_for": 1, "goals_against": 1, "xg_for": 1.1, "xg_against": 1.1,
+                        "shots_for": 10, "shots_against": 10, "possession_for": 0.50, "native_elapsed_s": 0.01,
+                    }
+                    for j in range(12)
+                ])
+
+            elites = select_diverse_elites(arch, [gids_5back[0]], max_elites=14)
+            self.assertIn(fam_gids["4231"], elites)
+            self.assertIn(fam_gids["433"], elites)
+            self.assertIn(fam_gids["3421"], elites)
+            arch.close()
+
+    def test_formation_coverage_stats_and_report_rendering(self) -> None:
+        import re
+
+        rng = random.Random(404)
+        p_4231 = ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST")
+        p_523 = ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR")
+        p_asym = ("DCL", "DC", "DCR", "WBL", "DMC", "MCL", "MCR", "AML", "ST", "AMR")
+        g1 = build_fair_formation_candidate(p_4231, p_4231, self.domain, rng)
+        g2 = build_fair_formation_candidate(p_523, p_523, self.domain, rng)
+        g3 = build_fair_formation_candidate(p_asym, p_4231, self.domain, rng)
+
+        cov = compute_formation_coverage_stats([g1, g2, g3])
+        self.assertEqual(cov["realistic_oop_total"], 512)
+        self.assertEqual(cov["realistic_ip_total"], 662)
+        self.assertEqual(cov["all_symmetric_total"], 1526)
+        self.assertEqual(cov["unique_dual_pairs"], 3)
+        self.assertGreaterEqual(cov["core_covered"], 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "rep"
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            for idx, g in enumerate((g1, g2, g3)):
+                gid = arch.register_genome(g, "sweep_core", idx)
+                arch.record_matches([
+                    {
+                        "genome_id": gid, "tier": "underdog", "opponent_id": f"opp{j}",
+                        "opponent_formation": "4-2-3-1", "venue": "H", "seed": 2000 + j,
+                        "goals_for": 1, "goals_against": 1, "xg_for": 1.2, "xg_against": 1.0,
+                        "shots_for": 10, "shots_against": 8, "possession_for": 0.50, "native_elapsed_s": 0.01,
+                    }
+                    for j in range(10)
+                ])
+            md_path, html_path = generate_reports(
+                arch,
+                self.domain,
+                run_dir,
+                {},
+                {"status": "运行中 (Live)", "mode": "marathon", "cycle": 1, "generation": 2, "elapsed_seconds": 60.0},
+                public_mode=True,
+                html_filename="index.html",
+                repo_url="https://github.com/example/repo",
+                min_matches_override=8,
+            )
+            html_txt = html_path.read_text(encoding="utf8")
+            md_txt = md_path.read_text(encoding="utf8")
+            arch.close()
+
+            self.assertIn("全阵型家族遍历进度与各流派榜首", html_txt)
+            self.assertIn("全阵型家族遍历进度与各流派榜首", md_txt)
+            self.assertIn("512", html_txt)
+            self.assertIn("662", html_txt)
+            self.assertIn("1526", html_txt)
+            self.assertNotIn("#94a3b8", html_txt)
+            self.assertNotIn("#64748b", html_txt)
+            self.assertIsNone(re.search(r"[CD]:\\", html_txt))
+            self.assertIsNone(re.search(r"[CD]:\\", md_txt))
 
 
 if __name__ == "__main__":

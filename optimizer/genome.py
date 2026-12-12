@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
+import functools
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import random
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from optimizer.complexity import ComplexityBreakdown, compute_complexity_from_dicts
 
@@ -1143,6 +1145,211 @@ _STYLE_TI_OVERRIDES: tuple[dict[str, str], ...] = (
     },
 )
 
+_STRONG_META_TI_OVERRIDES: tuple[dict[str, str], ...] = (
+    _STYLE_TI_OVERRIDES[0],
+    _STYLE_TI_OVERRIDES[1],
+    _STYLE_TI_OVERRIDES[4],
+    _STYLE_TI_OVERRIDES[5],
+    _STYLE_TI_OVERRIDES[6],
+    _STYLE_TI_OVERRIDES[7],
+)
+
+_CLASSIC_CORE_SINGLE_FORMATIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # Back-4 (23)
+    ("4231_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST")),
+    ("4231_mc", ("DL", "DCL", "DCR", "DR", "MCL", "MCR", "AML", "AMC", "AMR", "ST")),
+    ("433_dm", ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR")),
+    ("433_flat", ("DL", "DCL", "DCR", "DR", "MCL", "MC", "MCR", "AML", "ST", "AMR")),
+    ("433_3st", ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "ST", "STR")),
+    ("442_flat", ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR")),
+    ("442_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "ML", "MR", "STL", "STR")),
+    ("41212_diamond_narrow", ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR")),
+    ("41212_diamond_wide", ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MR", "AMC", "STL", "STR")),
+    ("4411_flat", ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "AMC", "ST")),
+    ("4411_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "ML", "MR", "AMC", "ST")),
+    ("4141", ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MCL", "MCR", "MR", "ST")),
+    ("451_flat", ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MC", "MCR", "MR", "ST")),
+    ("424_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "STL", "STR", "AMR")),
+    ("424_mc", ("DL", "DCL", "DCR", "DR", "MCL", "MCR", "AML", "STL", "STR", "AMR")),
+    ("4222_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "STL", "STR")),
+    ("4222_mc", ("DL", "DCL", "DCR", "DR", "MCL", "MCR", "AMCL", "AMCR", "STL", "STR")),
+    ("4321_dm", ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMCL", "AMCR", "ST")),
+    ("4321_mc", ("DL", "DCL", "DCR", "DR", "MCL", "MC", "MCR", "AMCL", "AMCR", "ST")),
+    ("4312", ("DL", "DCL", "DCR", "DR", "MCL", "MC", "MCR", "AMC", "STL", "STR")),
+    ("4132", ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MC", "MR", "STL", "STR")),
+    ("4213_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "MC", "AML", "ST", "AMR")),
+    ("460_strikerless_dm", ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR")),
+    # Back-3 (11)
+    ("343_flat", ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AML", "ST", "AMR")),
+    ("343_dm", ("DCL", "DC", "DCR", "DML", "DMR", "ML", "MR", "AML", "ST", "AMR")),
+    ("3421_flat", ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AMCL", "AMCR", "ST")),
+    ("3421_dm", ("DCL", "DC", "DCR", "DML", "DMR", "ML", "MR", "AMCL", "AMCR", "ST")),
+    ("3412_flat", ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AMC", "STL", "STR")),
+    ("352_dm", ("DCL", "DC", "DCR", "DMC", "ML", "MCL", "MCR", "MR", "STL", "STR")),
+    ("3241_wide_am", ("DCL", "DC", "DCR", "DML", "DMR", "AML", "MCL", "MCR", "AMR", "ST")),
+    ("3331_bielsa", ("DCL", "DC", "DCR", "DMC", "ML", "MR", "AML", "AMC", "AMR", "ST")),
+    ("3232", ("DCL", "DC", "DCR", "DML", "DMR", "MCL", "MC", "MCR", "STL", "STR")),
+    ("3133", ("DCL", "DC", "DCR", "DMC", "ML", "MC", "MR", "AML", "ST", "AMR")),
+    ("361", ("DCL", "DC", "DCR", "DML", "DMR", "ML", "MCL", "MCR", "MR", "ST")),
+    # Back-5 FB & WB (12)
+    ("532_fb", ("DL", "DCL", "DC", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "STR")),
+    ("532_wb", ("DCL", "DC", "DCR", "WBL", "WBR", "DMC", "MCL", "MCR", "STL", "STR")),
+    ("523_fb", ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR")),
+    ("523_wb", ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AML", "ST", "AMR")),
+    ("5221_fb", ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "ST")),
+    ("5221_wb", ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "AMCL", "AMCR", "ST")),
+    ("541_fb", ("DL", "DCL", "DC", "DCR", "DR", "ML", "MCL", "MCR", "MR", "ST")),
+    ("541_wb", ("DCL", "DC", "DCR", "WBL", "WBR", "ML", "MCL", "MCR", "MR", "ST")),
+    ("5212_fb", ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AMC", "STL", "STR")),
+    ("5212_wb", ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMC", "STL", "STR")),
+    ("5122_fb", ("DL", "DCL", "DC", "DCR", "DR", "DMC", "AMCL", "AMCR", "STL", "STR")),
+    ("5131_fb", ("DL", "DCL", "DC", "DCR", "DR", "DMC", "AML", "AMC", "AMR", "ST")),
+)
+
+_CURATED_CLASSIC_DUAL_PAIRS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    # Realistic back-4 & modern positional-play shifts (14)
+    (
+        "4231_to_442",
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "4231_to_4411",
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "ML", "MR", "AMC", "ST"),
+    ),
+    (
+        "433_to_4141",
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MCL", "MCR", "MR", "ST"),
+    ),
+    (
+        "433_to_442",
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "3241_to_442",
+        ("DCL", "DC", "DCR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "3241_to_4231",
+        ("DCL", "DC", "DCR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+    ),
+    (
+        "325_to_442",
+        ("DCL", "DC", "DCR", "DML", "DMR", "AML", "AMCL", "ST", "AMCR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "235_to_442",
+        ("DCL", "DCR", "DML", "DMC", "DMR", "AML", "AMCL", "ST", "AMCR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "235_to_4231",
+        ("DCL", "DCR", "DML", "DMC", "DMR", "AML", "AMCL", "ST", "AMCR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+    ),
+    (
+        "424_to_442_dm",
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "STL", "STR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "ML", "MR", "STL", "STR"),
+    ),
+    (
+        "3421_wb_to_523_fb",
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"),
+    ),
+    (
+        "3421_wb_to_541_fb",
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+        ("DL", "DCL", "DC", "DCR", "DR", "ML", "MCL", "MCR", "MR", "ST"),
+    ),
+    (
+        "352_wb_to_532_fb",
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DMC", "MCL", "MCR", "STL", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "STR"),
+    ),
+    (
+        "343_wb_to_523_fb",
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"),
+    ),
+    # Curated asymmetric modern formations (6)
+    (
+        "asym_4231_lb_tucks_rb_wbr",
+        ("DCL", "DC", "DCR", "DML", "DMR", "WBR", "AML", "AMC", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST"),
+    ),
+    (
+        "asym_433_rb_tucks_lb_wbl",
+        ("DCL", "DC", "DCR", "WBL", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+    ),
+    (
+        "asym_442_ml_amr_lopsided",
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "ML", "AMR", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "asym_4231_aml_mr_skew",
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "MR", "AML", "AMC", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "ML", "MR", "AMC", "ST"),
+    ),
+    (
+        "asym_343_wbl_mr_overload",
+        ("DCL", "DC", "DCR", "WBL", "DML", "DMR", "MR", "AML", "STL", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"),
+    ),
+    (
+        "asym_523_wbr_aml_shift",
+        ("DCL", "DC", "DCR", "WBR", "DML", "DMR", "ML", "AML", "AMC", "ST"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR"),
+    ),
+)
+
+
+@functools.lru_cache(maxsize=1)
+def enumerate_symmetric_formations() -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Enumerate all legal 10-outfield symmetric FM27 formations and structural buckets."""
+    back_flanks = ((), ("DL", "DR"), ("WBL", "WBR"))
+    mid_flanks = ((), ("ML", "MR"))
+    att_flanks = ((), ("AML", "AMR"))
+    dc_opts = ((), ("DC",), ("DCL", "DCR"), ("DCL", "DC", "DCR"))
+    dm_opts = ((), ("DMC",), ("DML", "DMR"), ("DML", "DMC", "DMR"))
+    mc_opts = ((), ("MC",), ("MCL", "MCR"), ("MCL", "MC", "MCR"))
+    am_opts = ((), ("AMC",), ("AMCL", "AMCR"), ("AMCL", "AMC", "AMCR"))
+    st_opts = ((), ("ST",), ("STL", "STR"), ("STL", "ST", "STR"))
+
+    all_sym: list[tuple[str, ...]] = []
+    realistic_oop: list[tuple[str, ...]] = []
+    realistic_ip: list[tuple[str, ...]] = []
+    for bf, mf, af, dc, dm, mc, am, st in itertools.product(
+        back_flanks, mid_flanks, att_flanks, dc_opts, dm_opts, mc_opts, am_opts, st_opts
+    ):
+        pos = bf + mf + af + dc + dm + mc + am + st
+        if len(pos) != 10:
+            continue
+        all_sym.append(pos)
+        n_def = len(dc) + len(bf)
+        n_wide_pairs = int(bool(bf)) + int(bool(mf)) + int(bool(af))
+        if len(dc) in (2, 3) and n_def in (3, 4, 5) and n_wide_pairs <= 2:
+            realistic_oop.append(pos)
+        if len(dc) in (2, 3) and n_wide_pairs <= 2:
+            realistic_ip.append(pos)
+
+    ip_set = set(realistic_ip)
+    exotic = [p for p in all_sym if p not in ip_set]
+    return {
+        "all": tuple(all_sym),
+        "realistic_oop": tuple(realistic_oop),
+        "realistic_ip": tuple(realistic_ip),
+        "exotic": tuple(exotic),
+    }
+
 
 def _build_random_phase_cells(
     outfield_positions: list[str],
@@ -1564,3 +1771,523 @@ def generate_refinement_neighbors(
                         )
 
     return neighbors
+
+
+def _derive_natural_ip_from_oop(
+    oop_outfield: Sequence[str],
+    domain: CatalogDomain,
+    rng: random.Random,
+) -> tuple[str, ...]:
+    """Derive a plausible attacking (IP) shape from a defensive (OOP) shape via 1-2 natural shifts."""
+    out = list(oop_outfield)
+    for _ in range(rng.randint(1, 2)):
+        cur = set(out)
+        moves: list[dict[str, str]] = []
+        if {"DL", "DR"}.issubset(cur) and not ({"WBL", "WBR"} & cur):
+            moves.append({"DL": "WBL", "DR": "WBR"})
+        if {"DL", "DR"}.issubset(cur) and not ({"DML", "DMR"} & cur):
+            moves.append({"DL": "DML", "DR": "DMR"})
+        if {"ML", "MR"}.issubset(cur) and not ({"AML", "AMR"} & cur):
+            moves.append({"ML": "AML", "MR": "AMR"})
+        if "DC" in cur and {"DCL", "DCR"}.issubset(cur) and "DMC" not in cur:
+            moves.append({"DC": "DMC"})
+        if "AMC" in cur and not ({"STL", "ST", "STR"} & cur):
+            moves.append({"AMC": "ST"})
+        if "DMC" in cur and not ({"MC", "MCL", "MCR"} & cur):
+            moves.append({"DMC": "MC"})
+        if not moves:
+            break
+        mapping = rng.choice(moves)
+        out = [mapping.get(p, p) for p in out]
+    return tuple(_canonicalize_phase_positions(["GK"] + out, domain, rng)[1:])
+
+
+def _derive_natural_oop_from_ip(
+    ip_outfield: Sequence[str],
+    domain: CatalogDomain,
+    rng: random.Random,
+) -> tuple[str, ...]:
+    """Derive a plausible defensive (OOP) shape from an attacking (IP) shape via 1-2 drop-backs."""
+    out = list(ip_outfield)
+    for _ in range(rng.randint(1, 2)):
+        cur = set(out)
+        moves: list[dict[str, str]] = []
+        if {"WBL", "WBR"}.issubset(cur) and not ({"DL", "DR"} & cur):
+            moves.append({"WBL": "DL", "WBR": "DR"})
+        if {"AML", "AMR"}.issubset(cur) and not ({"ML", "MR"} & cur):
+            moves.append({"AML": "ML", "AMR": "MR"})
+        if "DMC" in cur and "DC" not in cur:
+            moves.append({"DMC": "DC"})
+        if "ST" in cur and "AMC" not in cur:
+            moves.append({"ST": "AMC"})
+        if {"AML", "AMR"}.issubset(cur) and {"DCL", "DC", "DCR"}.issubset(cur) and not ({"DL", "DR", "WBL", "WBR"} & cur):
+            moves.append({"AML": "DL", "AMR": "DR"})
+        if {"DML", "DMR"}.issubset(cur) and not ({"DL", "DR", "WBL", "WBR"} & cur):
+            moves.append({"DML": "DL", "DMR": "DR"})
+        if not moves:
+            break
+        mapping = rng.choice(moves)
+        out = [mapping.get(p, p) for p in out]
+    return tuple(_canonicalize_phase_positions(["GK"] + out, domain, rng)[1:])
+
+
+def build_fair_formation_candidate(
+    ip_outfield: Sequence[str],
+    oop_outfield: Sequence[str],
+    domain: CatalogDomain,
+    rng: random.Random,
+    reference_elites: Sequence[TacticGenome] | None = None,
+) -> TacticGenome:
+    """Build a candidate with proven elite/meta mentality & TIs so every swept formation gets a fair trial."""
+    if reference_elites and rng.random() < 0.75:
+        ref = rng.choice(reference_elites)
+        mentality = int(ref.mentality)
+        inst = dict(ref.instructions)
+        mutable_groups = [gid for gid in domain.ti_groups if gid not in PINNED_TI_DEFAULTS]
+        if mutable_groups and rng.random() < 0.50:
+            gid = rng.choice(mutable_groups)
+            opts = domain.ti_options[gid]
+            if len(opts) > 1:
+                inst[str(gid)] = rng.choice(opts)
+    else:
+        mentality = rng.choices((5, 6, 7), weights=(0.25, 0.60, 0.15))[0]
+        inst = dict(domain.ti_defaults)
+        style = rng.choice(_STRONG_META_TI_OVERRIDES)
+        for ti_name, opt_label in style.items():
+            if ti_name in domain.ti_by_name:
+                inst[str(domain.ti_by_name[ti_name]["id"])] = domain.ti_option_id(ti_name, opt_label)
+        mutable_groups = [gid for gid in domain.ti_groups if gid not in PINNED_TI_DEFAULTS]
+        for gid in rng.sample(mutable_groups, k=rng.randint(0, 2)):
+            opts = domain.ti_options[gid]
+            if len(opts) > 1:
+                inst[str(gid)] = rng.choice(opts)
+
+    ip_canon = _canonicalize_phase_positions(["GK"] + list(ip_outfield), domain, rng)[1:]
+    oop_canon = _canonicalize_phase_positions(["GK"] + list(oop_outfield), domain, rng)[1:]
+    ip_cells = _build_random_phase_cells(ip_canon, 0, domain, rng)
+    oop_cells = _build_random_phase_cells(oop_canon, 1, domain, rng)
+    cand = TacticGenome(
+        mentality=mentality,
+        instructions=inst,
+        ip_cells=tuple(ip_cells),
+        oop_cells=tuple(oop_cells),
+    )
+    return validate_and_repair(cand, domain, rng)
+
+
+def _core_formation_pair_entries() -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    entries: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    seen: set[tuple[frozenset[str], frozenset[str]]] = set()
+    singles = [(pos, pos) for _, pos in _CLASSIC_CORE_SINGLE_FORMATIONS]
+    curated = [(ip, oop) for _, ip, oop in _CURATED_CLASSIC_DUAL_PAIRS]
+    archetypes = [(ip, oop) for _, ip, oop in _DUAL_PHASE_ARCHETYPES]
+    max_len = max(len(singles), len(curated), len(archetypes))
+    for i in range(max_len):
+        for bucket in (singles, curated, archetypes):
+            if i < len(bucket):
+                ip, oop = bucket[i]
+                key = (frozenset(ip), frozenset(oop))
+                if key not in seen:
+                    seen.add(key)
+                    entries.append((ip, oop))
+    return entries
+
+
+def select_uncovered_formation_candidates(
+    existing_genomes: Sequence[TacticGenome],
+    domain: CatalogDomain,
+    rng: random.Random,
+    count: int,
+    reference_elites: Sequence[TacticGenome] | None = None,
+    top_ip_shapes: Sequence[tuple[str, ...]] | None = None,
+    top_oop_shapes: Sequence[tuple[str, ...]] | None = None,
+) -> list[tuple[str, TacticGenome]]:
+    """Select uncovered formations in priority order (Core -> OOP/IP -> Cross -> Exotic -> Asym)."""
+    if count <= 0:
+        return []
+
+    seen_pairs: set[tuple[frozenset[str], frozenset[str]]] = {
+        (frozenset(g.ip_positions[1:]), frozenset(g.oop_positions[1:])) for g in existing_genomes
+    }
+    seen_ip: set[frozenset[str]] = {frozenset(g.ip_positions[1:]) for g in existing_genomes}
+    seen_oop: set[frozenset[str]] = {frozenset(g.oop_positions[1:]) for g in existing_genomes}
+    seen_gids: set[str] = {g.genome_id for g in existing_genomes}
+
+    enum = enumerate_symmetric_formations()
+    realistic_oop_sets = {frozenset(p) for p in enum["realistic_oop"]}
+
+    chosen: list[tuple[str, TacticGenome]] = []
+
+    def _try_add(tag: str, ip_out: Sequence[str], oop_out: Sequence[str], require_new_pair: bool = True) -> bool:
+        pair_key = (frozenset(ip_out), frozenset(oop_out))
+        if require_new_pair and pair_key in seen_pairs:
+            return False
+        cand = build_fair_formation_candidate(ip_out, oop_out, domain, rng, reference_elites=reference_elites)
+        c_pair = (frozenset(cand.ip_positions[1:]), frozenset(cand.oop_positions[1:]))
+        if cand.genome_id in seen_gids or (require_new_pair and c_pair in seen_pairs):
+            return False
+        seen_gids.add(cand.genome_id)
+        seen_pairs.add(c_pair)
+        seen_ip.add(c_pair[0])
+        seen_oop.add(c_pair[1])
+        chosen.append((tag, cand))
+        return True
+
+    # Tier 1: Core classic single-phase + modern curated dual-phase + archetype pairs
+    for ip_out, oop_out in _core_formation_pair_entries():
+        if len(chosen) >= count:
+            return chosen
+        _try_add("sweep_core", ip_out, oop_out)
+
+    # Tier 2: Exhaustive symmetric realistic OOP (3/4/5 defenders balanced) & realistic IP shapes
+    if len(chosen) < count:
+        det_rng = random.Random(202705)
+        b3 = [p for p in enum["realistic_oop"] if sum(1 for x in p if x in OOP_BACK_LINE_POSITIONS) == 3]
+        b4 = [p for p in enum["realistic_oop"] if sum(1 for x in p if x in OOP_BACK_LINE_POSITIONS) == 4]
+        b5 = [p for p in enum["realistic_oop"] if sum(1 for x in p if x in OOP_BACK_LINE_POSITIONS) == 5]
+        ips = list(enum["realistic_ip"])
+        for lst in (b3, b4, b5, ips):
+            det_rng.shuffle(lst)
+        b3 = [p for p in b3 if frozenset(p) not in seen_oop]
+        b4 = [p for p in b4 if frozenset(p) not in seen_oop]
+        b5 = [p for p in b5 if frozenset(p) not in seen_oop]
+        ips = [p for p in ips if frozenset(p) not in seen_ip]
+
+        idx_b3 = idx_b4 = idx_b5 = idx_ip = 0
+        while len(chosen) < count and (idx_b3 < len(b3) or idx_b4 < len(b4) or idx_b5 < len(b5) or idx_ip < len(ips)):
+            if idx_b3 < len(b3) and len(chosen) < count:
+                oop = b3[idx_b3]
+                idx_b3 += 1
+                if frozenset(oop) not in seen_oop:
+                    ip_c = oop if rng.random() < 0.50 else _derive_natural_ip_from_oop(oop, domain, rng)
+                    if not _try_add("sweep_oop", ip_c, oop):
+                        _try_add("sweep_oop", oop, oop)
+            if idx_b4 < len(b4) and len(chosen) < count:
+                oop = b4[idx_b4]
+                idx_b4 += 1
+                if frozenset(oop) not in seen_oop:
+                    ip_c = oop if rng.random() < 0.50 else _derive_natural_ip_from_oop(oop, domain, rng)
+                    if not _try_add("sweep_oop", ip_c, oop):
+                        _try_add("sweep_oop", oop, oop)
+            if idx_b5 < len(b5) and len(chosen) < count:
+                oop = b5[idx_b5]
+                idx_b5 += 1
+                if frozenset(oop) not in seen_oop:
+                    ip_c = oop if rng.random() < 0.50 else _derive_natural_ip_from_oop(oop, domain, rng)
+                    if not _try_add("sweep_oop", ip_c, oop):
+                        _try_add("sweep_oop", oop, oop)
+            if idx_ip < len(ips) and len(chosen) < count:
+                ip = ips[idx_ip]
+                idx_ip += 1
+                if frozenset(ip) not in seen_ip:
+                    oop_c = ip if (frozenset(ip) in realistic_oop_sets and rng.random() < 0.35) else _derive_natural_oop_from_ip(ip, domain, rng)
+                    if not _try_add("sweep_ip", ip, oop_c):
+                        _try_add("sweep_ip", ip, ip)
+
+    # Tier 3: Top-IP x Top-OOP cross-phase matrix
+    if len(chosen) < count and top_ip_shapes and top_oop_shapes:
+        cross_coords = sorted(
+            ((i, j) for i in range(len(top_ip_shapes)) for j in range(len(top_oop_shapes))),
+            key=lambda ij: (ij[0] + ij[1], max(ij[0], ij[1]), ij[0]),
+        )
+        for i, j in cross_coords:
+            if len(chosen) >= count:
+                break
+            _try_add("sweep_cross", top_ip_shapes[i], top_oop_shapes[j])
+
+    # Tier 4: Remaining exotic symmetric shapes
+    if len(chosen) < count:
+        exotic = list(enum["exotic"])
+        random.Random(202709).shuffle(exotic)
+        for pos in exotic:
+            if len(chosen) >= count:
+                break
+            pkey = frozenset(pos)
+            if pkey not in seen_ip:
+                oop_c = pos if pkey not in seen_oop and rng.random() < 0.50 else _derive_natural_oop_from_ip(pos, domain, rng)
+                _try_add("sweep_exotic", pos, oop_c)
+            elif pkey not in seen_oop:
+                ip_c = _derive_natural_ip_from_oop(pos, domain, rng)
+                _try_add("sweep_exotic", ip_c, pos)
+
+    # Tier 4b: Asymmetric / novel dual-phase combinations if all 1,526 symmetric shapes are covered
+    attempts = 0
+    sym_pool = list(enum["realistic_oop"]) or list(enum["all"])
+    while len(chosen) < count and attempts < count * 20:
+        attempts += 1
+        base_ip = list(rng.choice(sym_pool))
+        base_oop = list(rng.choice(sym_pool))
+        mut_ip = _mutate_positions_symmetric_or_single(["GK"] + base_ip, domain, rng)[1:]
+        if rng.random() < 0.50:
+            mut_oop = _mutate_positions_symmetric_or_single(["GK"] + base_oop, domain, rng)[1:]
+        else:
+            mut_oop = base_oop
+        _try_add("sweep_asym", mut_ip, mut_oop)
+
+    return chosen
+
+
+_DEF_BACK4_SLOTS = frozenset({"DL", "DCL", "DC", "DCR", "DR"})
+_DM_SLOTS = frozenset({"DML", "DMC", "DMR"})
+_MC_ALL_SLOTS = frozenset({"ML", "MCL", "MC", "MCR", "MR"})
+_MC_CENTRE_SLOTS = frozenset({"MCL", "MC", "MCR"})
+_AM_ALL_SLOTS = frozenset({"AML", "AMCL", "AMC", "AMCR", "AMR"})
+_AM_WIDE_SLOTS = frozenset({"AML", "AMR"})
+_AM_CENTRE_SLOTS = frozenset({"AMCL", "AMC", "AMCR"})
+_ST_SLOTS = frozenset({"STL", "ST", "STR"})
+_CB_SLOTS = frozenset({"DCL", "DC", "DCR"})
+_FLANK_DEF_OR_WB_SLOTS = frozenset({"DL", "DR", "WBL", "WBR"})
+
+
+def _cnt_slots(positions: Sequence[str], target: frozenset[str]) -> int:
+    return sum(1 for p in positions[1:] if p in target)
+
+
+def _is_4231_shape(positions: Sequence[str]) -> bool:
+    return (
+        _cnt_slots(positions, OOP_BACK_LINE_POSITIONS) == 4
+        and _cnt_slots(positions, _DEF_BACK4_SLOTS) == 4
+        and _cnt_slots(positions, _AM_ALL_SLOTS) == 3
+        and _cnt_slots(positions, _ST_SLOTS) == 1
+        and (
+            (_cnt_slots(positions, _DM_SLOTS) == 2 and _cnt_slots(positions, _MC_ALL_SLOTS) == 0)
+            or (_cnt_slots(positions, _DM_SLOTS) == 0 and _cnt_slots(positions, _MC_ALL_SLOTS) == 2)
+        )
+    )
+
+
+def _is_433_shape(positions: Sequence[str]) -> bool:
+    if _cnt_slots(positions, OOP_BACK_LINE_POSITIONS) != 4 or _cnt_slots(positions, _DEF_BACK4_SLOTS) != 4:
+        return False
+    dm = _cnt_slots(positions, _DM_SLOTS)
+    mc = _cnt_slots(positions, _MC_CENTRE_SLOTS)
+    wide_m = _cnt_slots(positions, frozenset({"ML", "MR"}))
+    if wide_m != 0 or dm + mc != 3 or dm not in (0, 1):
+        return False
+    pos_set = set(positions[1:])
+    wingers_front = {"AML", "AMR"}.issubset(pos_set) and _cnt_slots(positions, _AM_CENTRE_SLOTS) == 0 and _cnt_slots(positions, _ST_SLOTS) == 1
+    three_st = _cnt_slots(positions, _AM_ALL_SLOTS) == 0 and _cnt_slots(positions, _ST_SLOTS) == 3
+    return wingers_front or three_st
+
+
+def _is_442_shape(positions: Sequence[str]) -> bool:
+    if _cnt_slots(positions, OOP_BACK_LINE_POSITIONS) != 4 or _cnt_slots(positions, _DEF_BACK4_SLOTS) != 4:
+        return False
+    wide_m = _cnt_slots(positions, frozenset({"ML", "MR"}))
+    dm = _cnt_slots(positions, _DM_SLOTS)
+    mc_c = _cnt_slots(positions, _MC_CENTRE_SLOTS)
+    am_w = _cnt_slots(positions, _AM_WIDE_SLOTS)
+    am_c = _cnt_slots(positions, _AM_CENTRE_SLOTS)
+    st = _cnt_slots(positions, _ST_SLOTS)
+    if wide_m != 2 or am_w != 0:
+        return False
+    is_442_classic = dm == 0 and mc_c == 2 and am_c == 0 and st == 2
+    is_4411 = (dm + mc_c) == 2 and am_c == 1 and st == 1
+    return is_442_classic or is_4411
+
+
+def _is_back4_diamond_shape(positions: Sequence[str]) -> bool:
+    if _cnt_slots(positions, OOP_BACK_LINE_POSITIONS) != 4 or _cnt_slots(positions, _DEF_BACK4_SLOTS) != 4:
+        return False
+    if _cnt_slots(positions, _AM_WIDE_SLOTS) != 0:
+        return False
+    dm = _cnt_slots(positions, _DM_SLOTS)
+    mc_c = _cnt_slots(positions, _MC_CENTRE_SLOTS)
+    wide_m = _cnt_slots(positions, frozenset({"ML", "MR"}))
+    am_c = _cnt_slots(positions, _AM_CENTRE_SLOTS)
+    st = _cnt_slots(positions, _ST_SLOTS)
+    return (
+        (dm == 1 and mc_c == 2 and wide_m == 0 and am_c == 1 and st == 2)
+        or (dm == 0 and mc_c == 3 and wide_m == 0 and am_c == 1 and st == 2)
+        or (dm == 1 and mc_c == 0 and wide_m == 2 and am_c == 1 and st == 2)
+        or (dm == 1 and mc_c == 2 and wide_m == 0 and am_c == 2 and st == 1)
+    )
+
+
+def _is_4141_451_shape(positions: Sequence[str]) -> bool:
+    return (
+        _cnt_slots(positions, OOP_BACK_LINE_POSITIONS) == 4
+        and _cnt_slots(positions, _DEF_BACK4_SLOTS) == 4
+        and _cnt_slots(positions, _AM_ALL_SLOTS) == 0
+        and _cnt_slots(positions, _ST_SLOTS) == 1
+        and _cnt_slots(positions, frozenset({"ML", "MR"})) == 2
+        and (_cnt_slots(positions, _DM_SLOTS) + _cnt_slots(positions, _MC_CENTRE_SLOTS)) == 3
+    )
+
+
+def _is_4222_424_shape(positions: Sequence[str]) -> bool:
+    if _cnt_slots(positions, OOP_BACK_LINE_POSITIONS) != 4 or _cnt_slots(positions, _DEF_BACK4_SLOTS) != 4:
+        return False
+    if _cnt_slots(positions, _ST_SLOTS) != 2:
+        return False
+    wide_m = _cnt_slots(positions, frozenset({"ML", "MR"}))
+    dm = _cnt_slots(positions, _DM_SLOTS)
+    mc_c = _cnt_slots(positions, _MC_CENTRE_SLOTS)
+    am = _cnt_slots(positions, _AM_ALL_SLOTS)
+    return (wide_m == 0 and (dm + mc_c) == 2 and am == 2) or (wide_m == 2 and dm == 2 and mc_c == 0 and am == 0)
+
+
+def _is_pure_3cb(positions: Sequence[str]) -> bool:
+    return _cnt_slots(positions, _CB_SLOTS) == 3 and _cnt_slots(positions, _FLANK_DEF_OR_WB_SLOTS) == 0
+
+
+def _is_phase_asymmetric(positions: Sequence[str]) -> bool:
+    pos_set = set(positions[1:])
+    for p in pos_set:
+        partner = SYMMETRIC_PAIRS.get(p)
+        if partner and partner not in pos_set:
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class FormationFamilySpec:
+    """Definition of one tactical formation family for coverage reporting and diverse breeding."""
+
+    key: str
+    title: str
+    description: str
+    matches: Callable[[TacticGenome], bool]
+
+
+FORMATION_FAMILY_SPECS: tuple[FormationFamilySpec, ...] = (
+    FormationFamilySpec(
+        key="back4_4231",
+        title="常规四后卫 4-2-3-1",
+        description="有球或无球保持四后卫 + 三前腰 + 单前锋标准 4-2-3-1 结构",
+        matches=lambda g: _is_4231_shape(g.ip_positions) or _is_4231_shape(g.oop_positions),
+    ),
+    FormationFamilySpec(
+        key="back4_433",
+        title="常规四后卫 4-3-3",
+        description="有球或无球保持四后卫 + 三中场 + 三前锋 / 双边锋单中锋结构",
+        matches=lambda g: _is_433_shape(g.ip_positions) or _is_433_shape(g.oop_positions),
+    ),
+    FormationFamilySpec(
+        key="back4_442",
+        title="常规四后卫 4-4-2 / 4-4-1-1",
+        description="经典平行或双后腰 4-4-2 / 4-4-1-1 双线结构",
+        matches=lambda g: _is_442_shape(g.ip_positions) or _is_442_shape(g.oop_positions),
+    ),
+    FormationFamilySpec(
+        key="back4_diamond",
+        title="四后卫菱形 4-1-2-1-2 / 4-3-1-2",
+        description="单后腰或三中场菱形中场搭配前腰 / 圣诞树 4-3-2-1",
+        matches=lambda g: _is_back4_diamond_shape(g.ip_positions) or _is_back4_diamond_shape(g.oop_positions),
+    ),
+    FormationFamilySpec(
+        key="back4_4141_451",
+        title="四后卫单锋 4-1-4-1 / 4-5-1",
+        description="双层边前卫 + 五中场单前锋稳健阵型",
+        matches=lambda g: _is_4141_451_shape(g.ip_positions) or _is_4141_451_shape(g.oop_positions),
+    ),
+    FormationFamilySpec(
+        key="back4_4222_424",
+        title="四后卫四前场 4-2-2-2 / 4-2-4",
+        description="双中场 + 双前腰/双边锋 + 双前锋四后卫强攻阵",
+        matches=lambda g: _is_4222_424_shape(g.ip_positions) or _is_4222_424_shape(g.oop_positions),
+    ),
+    FormationFamilySpec(
+        key="back5_523",
+        title="五后卫 / 翼卫 5-2-3 (边锋+中锋 / 三前锋)",
+        description="无球五后卫 + 双中场 + 双边锋配单中锋或三正印前锋体系",
+        matches=lambda g: (
+            g.oop_defenders_count == 5
+            and (_cnt_slots(g.oop_positions, _DM_SLOTS) + _cnt_slots(g.oop_positions, _MC_ALL_SLOTS)) == 2
+            and _cnt_slots(g.oop_positions, _AM_CENTRE_SLOTS) == 0
+            and (
+                (_cnt_slots(g.oop_positions, _AM_WIDE_SLOTS) == 2 and _cnt_slots(g.oop_positions, _ST_SLOTS) == 1)
+                or (_cnt_slots(g.oop_positions, _AM_WIDE_SLOTS) == 0 and _cnt_slots(g.oop_positions, _ST_SLOTS) == 3)
+            )
+        ),
+    ),
+    FormationFamilySpec(
+        key="back5_5221",
+        title="五后卫 / 翼卫 5-2-2-1 (双前腰单锋 / 无锋5-2-3-0)",
+        description="无球五后卫 + 双中场 + 双前腰配单前锋（或三前腰无锋收缩防守）",
+        matches=lambda g: (
+            g.oop_defenders_count == 5
+            and (_cnt_slots(g.oop_positions, _DM_SLOTS) + _cnt_slots(g.oop_positions, _MC_ALL_SLOTS)) == 2
+            and (
+                (_cnt_slots(g.oop_positions, _AM_CENTRE_SLOTS) == 2 and _cnt_slots(g.oop_positions, _ST_SLOTS) == 1)
+                or (_cnt_slots(g.oop_positions, _AM_ALL_SLOTS) == 3 and _cnt_slots(g.oop_positions, _ST_SLOTS) == 0)
+            )
+        ),
+    ),
+    FormationFamilySpec(
+        key="back5_532_541",
+        title="五后卫 5-3-2 / 5-4-1 / 5-2-1-2",
+        description="无球五后卫厚实三中场/四中场密集防守体系",
+        matches=lambda g: (
+            g.oop_defenders_count == 5
+            and (
+                (_cnt_slots(g.oop_positions, _DM_SLOTS) + _cnt_slots(g.oop_positions, _MC_ALL_SLOTS)) >= 3
+                or (
+                    (_cnt_slots(g.oop_positions, _DM_SLOTS) + _cnt_slots(g.oop_positions, _MC_ALL_SLOTS)) == 2
+                    and _cnt_slots(g.oop_positions, _AM_CENTRE_SLOTS) == 1
+                    and _cnt_slots(g.oop_positions, _ST_SLOTS) == 2
+                )
+            )
+        ),
+    ),
+    FormationFamilySpec(
+        key="back3_343_3421",
+        title="纯三中卫 3-4-3 / 3-4-2-1 / 3-2-4-1",
+        description="有球或无球纯三中卫（不落五后卫）单前锋控场与压迫体系",
+        matches=lambda g: (_is_pure_3cb(g.ip_positions) or _is_pure_3cb(g.oop_positions))
+        and _cnt_slots(g.ip_positions, _ST_SLOTS) <= 1,
+    ),
+    FormationFamilySpec(
+        key="back3_352_3412",
+        title="纯三中卫双锋 3-5-2 / 3-1-4-2 / 3-4-1-2",
+        description="纯三中卫（不落五后卫）配双前锋中路渗透阵",
+        matches=lambda g: (_is_pure_3cb(g.ip_positions) or _is_pure_3cb(g.oop_positions))
+        and _cnt_slots(g.ip_positions, _ST_SLOTS) >= 2,
+    ),
+    FormationFamilySpec(
+        key="strikerless",
+        title="无锋阵 (0 前锋)",
+        description="有球阶段不设正印前锋（4-6-0 / 3-2-5-0 等后排插上无锋体系）",
+        matches=lambda g: _cnt_slots(g.ip_positions, _ST_SLOTS) == 0,
+    ),
+    FormationFamilySpec(
+        key="triple_st",
+        title="三前锋强攻 (3 ST)",
+        description="有球或无球派上三名中路正印前锋（STL+ST+STR）",
+        matches=lambda g: _cnt_slots(g.ip_positions, _ST_SLOTS) == 3 or _cnt_slots(g.oop_positions, _ST_SLOTS) == 3,
+    ),
+    FormationFamilySpec(
+        key="asymmetric",
+        title="非对称变阵 (左右不对称)",
+        description="有球或无球采用左右不对等站位（如边后卫内收配另一侧翼卫、倾斜边锋）",
+        matches=lambda g: _is_phase_asymmetric(g.ip_positions) or _is_phase_asymmetric(g.oop_positions),
+    ),
+)
+
+
+def compute_formation_coverage_stats(genomes: Sequence[TacticGenome]) -> dict[str, int]:
+    """Compute live formation traversal counters across curated, symmetric, and dual-phase spaces."""
+    enum = enumerate_symmetric_formations()
+    core_pairs = {(frozenset(ip), frozenset(oop)) for ip, oop in _core_formation_pair_entries()}
+    real_oop_sets = {frozenset(p) for p in enum["realistic_oop"]}
+    real_ip_sets = {frozenset(p) for p in enum["realistic_ip"]}
+    all_sym_sets = {frozenset(p) for p in enum["all"]}
+
+    seen_ip = {frozenset(g.ip_positions[1:]) for g in genomes}
+    seen_oop = {frozenset(g.oop_positions[1:]) for g in genomes}
+    seen_pairs = {(frozenset(g.ip_positions[1:]), frozenset(g.oop_positions[1:])) for g in genomes}
+    seen_any_phase = seen_ip | seen_oop
+
+    return {
+        "unique_dual_pairs": len(seen_pairs),
+        "unique_ip_shapes": len(seen_ip),
+        "unique_oop_shapes": len(seen_oop),
+        "core_covered": len(seen_pairs & core_pairs),
+        "core_total": len(core_pairs),
+        "realistic_oop_covered": len(seen_oop & real_oop_sets),
+        "realistic_oop_total": len(real_oop_sets),
+        "realistic_ip_covered": len(seen_ip & real_ip_sets),
+        "realistic_ip_total": len(real_ip_sets),
+        "all_symmetric_covered": len(seen_any_phase & all_sym_sets),
+        "all_symmetric_total": len(all_sym_sets),
+    }

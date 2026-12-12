@@ -3,11 +3,15 @@ from __future__ import annotations
 
 from datetime import datetime
 import html
+import importlib
 import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
+import optimizer.genome as _genome_mod
+if not hasattr(_genome_mod, "compute_formation_coverage_stats"):
+    _genome_mod = importlib.reload(_genome_mod)
 from optimizer.genome import CatalogDomain, TacticGenome
 from optimizer.scoring import TacticStats, aggregate_by_formation, aggregate_matches, screening_score
 
@@ -138,6 +142,30 @@ def generate_reports(
         )
 
     best_vs_form = archive.best_by_opponent_formation(unique_gids, tier="underdog", min_matches_per_formation=1)
+    cov = _genome_mod.compute_formation_coverage_stats(list(archive.genomes.values()))
+
+    family_rows: list[dict[str, Any]] = []
+    for fam in _genome_mod.FORMATION_FAMILY_SPECS:
+        matched: list[tuple[str, TacticGenome, TacticStats]] = []
+        shapes_in_fam: set[str] = set()
+        for gid, g in archive.genomes.items():
+            if fam.matches(g):
+                shapes_in_fam.add(g.shape_label)
+                matched.append((gid, g, archive.stats_for(gid, "underdog")))
+        tested = [m for m in matched if m[2].matches > 0]
+        pool_s2b = [m for m in tested if m[2].matches >= 180]
+        pool_s2 = [m for m in tested if m[2].matches >= 96]
+        pool_s1 = [m for m in tested if m[2].matches >= 24]
+        pool = pool_s2b or pool_s2 or pool_s1 or tested
+        best_entry = max(pool, key=lambda m: (screening_score(m[2]), m[2].matches)) if pool else None
+        family_rows.append(
+            {
+                "fam": fam,
+                "tested_count": len(tested),
+                "unique_shapes": len(shapes_in_fam),
+                "best": best_entry,
+            }
+        )
 
     status_str = str(run_summary.get("status", "已完成"))
     mode_str = str(run_summary.get("mode", "-"))
@@ -276,7 +304,41 @@ def generate_reports(
             )
         md_lines.append("")
 
-    md_lines.append("## 四、如何在 FM27 中加载使用")
+    def _pct(num: int, den: int) -> str:
+        return f"{(100.0 * num / den):.1f}%" if den > 0 else "0.0%"
+
+    md_lines.append("## 四、全阵型家族遍历进度与各流派榜首")
+    md_lines.append("")
+    md_lines.append(
+        f"- **核心经典 + 现代双阶段原型**: {cov['core_covered']}/{cov['core_total']} ({_pct(cov['core_covered'], cov['core_total'])}) | "
+        f"**对称无球阵型库**: {cov['realistic_oop_covered']}/{cov['realistic_oop_total']} ({_pct(cov['realistic_oop_covered'], cov['realistic_oop_total'])}) | "
+        f"**对称有球阵型库**: {cov['realistic_ip_covered']}/{cov['realistic_ip_total']} ({_pct(cov['realistic_ip_covered'], cov['realistic_ip_total'])}) | "
+        f"**全对称空间**: {cov['all_symmetric_covered']}/{cov['all_symmetric_total']} | "
+        f"**累计独立双阶段**: {cov['unique_dual_pairs']} 种"
+    )
+    md_lines.append("")
+    md_lines.append("| 阵型流派 | 已测方案 / 独立阵型 | 当前该流派榜首 | 弱队场均得分 (样本) | 预期场均得分 | 换位人数 |")
+    md_lines.append("|---|---:|---|---:|---:|---:|")
+    for fr in family_rows:
+        fam = fr["fam"]
+        best_entry = fr["best"]
+        if best_entry is not None:
+            bgid, bg, bst = best_entry
+            lead_cell = f"`{bg.shape_label}` (`{bgid[:8]}`)"
+            ppg_cell = f"{bst.ppg:.2f} 分 ({bst.matches}场)"
+            xpts_cell = f"{bst.xpts:.2f} 分"
+            shift_cell = f"{bg.phase_shift_count} 人"
+        else:
+            lead_cell = "待遍历"
+            ppg_cell = "-"
+            xpts_cell = "-"
+            shift_cell = "-"
+        md_lines.append(
+            f"| **{fam.title}** | {fr['tested_count']} 套 / {fr['unique_shapes']} 种 | {lead_cell} | {ppg_cell} | {xpts_cell} | {shift_cell} |"
+        )
+    md_lines.append("")
+
+    md_lines.append("## 五、如何在 FM27 中加载使用")
     md_lines.append("")
     md_lines.append("1. 获取上面对应冠军的 `.fmf` 文件，放入：`文档\\Sports Interactive\\Football Manager 27\\tactics\\`。")
     md_lines.append("2. 在游戏内 **战术页面 → 加载战术** 直接选用即可（所有 `.fmf` 均已通过 FM27 原版序列化器往返核验）。")
@@ -413,7 +475,7 @@ def generate_reports(
     usage_html = ""
     if public_mode:
         usage_html = (
-            "<h2>四、FM27 游戏内加载与低 CA 选人说明</h2>"
+            "<h2>五、FM27 游戏内加载与低 CA 选人说明</h2>"
             "<div class='card'>"
             "<p><b>1. 放置路径：</b>点击上方按钮下载 <code>.fmf</code> 战术文件，复制到 <code>文档\\Sports Interactive\\Football Manager 27\\tactics\\</code>，在游戏内 <b>战术页面 → 加载战术</b> 即可直接选用（所有文件均经过 FM27 原生序列化器往返校验）。</p>"
             "<p><b>2. 评估基准说明：</b>弱队越级榜采用标准化低 CA 阵容（全队人均属性较 AI 强敌低约 15~20 CA / 约 1.5 点面板属性），对抗 12 种 FM27 内置 AI 主流阵型、主客场各半、同随机种子公平配对。</p>"
@@ -478,7 +540,7 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 <div class="kpi-grid">
   <div class="kpi"><div class="kpi-label">运行状态</div><div class="kpi-val">{esc(status_str)}</div><div class="kpi-sub"><code>{esc(mode_str)}</code> · 第 {cycle_num} 轮 / 第 {gen_num} 代</div></div>
   <div class="kpi"><div class="kpi-label">已实测原生比赛</div><div class="kpi-val">{archive.total_matches():,} 场</div><div class="kpi-sub">吞吐 {rate:.2f} 场/秒 ({rate*3600:.0f} 场/小时)</div></div>
-  <div class="kpi"><div class="kpi-label">已探索去重战术</div><div class="kpi-val">{len(archive.genomes):,} 套</div><div class="kpi-sub">多情境进化 + 坐标精修</div></div>
+  <div class="kpi"><div class="kpi-label">已探索去重战术</div><div class="kpi-val">{len(archive.genomes):,} 套</div><div class="kpi-sub">独立双阶段 {cov['unique_dual_pairs']} 种 · 对称无球 {cov['realistic_oop_covered']}/{cov['realistic_oop_total']} · 有球 {cov['realistic_ip_covered']}/{cov['realistic_ip_total']}</div></div>
   <div class="kpi"><div class="kpi-label">弱队越级总榜首</div><div class="kpi-val">{leader_kpi_val}</div><div class="kpi-sub">{esc(leader_kpi_sub)}</div></div>
 </div>
 <div class="meta">
@@ -496,6 +558,32 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 </table></div>
 <h2>三、各冠军战术详细配置</h2>
 {''.join(detail_blocks)}
+<h2>四、全阵型家族遍历进度与各流派榜首</h2>
+<div class="meta">
+  <b>系统化阵型遍历统计:</b>
+  核心经典与现代双阶段 <b>{cov['core_covered']}/{cov['core_total']}</b> ({_pct(cov['core_covered'], cov['core_total'])}) ·
+  合法对称无球阵型 <b>{cov['realistic_oop_covered']}/{cov['realistic_oop_total']}</b> ({_pct(cov['realistic_oop_covered'], cov['realistic_oop_total'])}) ·
+  合法对称有球阵型 <b>{cov['realistic_ip_covered']}/{cov['realistic_ip_total']}</b> ({_pct(cov['realistic_ip_covered'], cov['realistic_ip_total'])}) ·
+  全对称空间 <b>{cov['all_symmetric_covered']}/{cov['all_symmetric_total']}</b> ·
+  独立双阶段组合 <b>{cov['unique_dual_pairs']}</b> 种
+</div>
+<div class="table-wrap"><table>
+<thead><tr><th>阵型流派</th><th>已测方案 / 独立阵型</th><th>当前该流派榜首</th><th>弱队场均得分 (样本)</th><th>预期场均得分</th><th>换位人数</th></tr></thead>
+<tbody>{''.join(
+    f"<tr><td><b>{esc(fr['fam'].title)}</b><br><small>{esc(fr['fam'].description)}</small></td>"
+    f"<td>{fr['tested_count']} 套 / {fr['unique_shapes']} 种</td>"
+    + (
+        f"<td><code>{esc(fr['best'][1].shape_label)}</code> <small><code>({esc(fr['best'][0][:8])})</code></small></td>"
+        f"<td><b>{fr['best'][2].ppg:.2f} 分</b><br><small>实测 {fr['best'][2].matches} 场 · 折合38轮≈{round(fr['best'][2].ppg * 38)}分</small></td>"
+        f"<td>{fr['best'][2].xpts:.2f} 分</td>"
+        f"<td>{fr['best'][1].phase_shift_count} 人</td>"
+        if fr["best"] is not None
+        else "<td><span class='muted'>待遍历</span></td><td>-</td><td>-</td><td>-</td>"
+    )
+    + "</tr>"
+    for fr in family_rows
+)}</tbody>
+</table></div>
 {usage_html}
 </div></body></html>
 """

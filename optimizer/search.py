@@ -19,12 +19,15 @@ from optimizer.archive import (
 )
 from optimizer.engine_bridge import DEFAULT_GAME_ROOT, DEFAULT_OPTIMIZER_ROOT, EngineBridge, is_steam_running
 from optimizer.genome import (
+    FORMATION_FAMILY_SPECS,
     TacticGenome,
     build_initial_seeds,
     build_random_diverse_genome,
+    compute_formation_coverage_stats,
     crossover,
     generate_refinement_neighbors,
     mutate,
+    select_uncovered_formation_candidates,
 )
 from optimizer.report import generate_reports
 from optimizer.scoring import paired_comparison, screening_score
@@ -122,7 +125,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         stage2_matches=96,
         stage2b_matches=240,
         evolve_gens=0,
-        gen_offspring=16,
+        gen_offspring=18,
         refine_niches=4,
         refine_rounds=3,
         refine_max_neighbors=48,
@@ -132,7 +135,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         default_max_hours=0.0,
         default_max_matches=0,
         marathon_cycle_gens=5,
-        random_immigrants_per_gen=7,
+        random_immigrants_per_gen=10,
         default_report_interval_min=30.0,
         pi_refine_rounds=2,
     ),
@@ -464,12 +467,28 @@ class LiveCheckpointer:
         return True
 
 
+_FAMILY_SPEC_BY_KEY = {spec.key: spec for spec in FORMATION_FAMILY_SPECS}
+_ELITE_BREEDING_FAMILIES: tuple[str, ...] = (
+    "back4_4231",
+    "back4_433",
+    "back4_442",
+    "back4_4222_424",
+    "back3_343_3421",
+    "back3_352_3412",
+    "back5_523",
+    "back5_532_541",
+    "strikerless",
+    "triple_st",
+    "asymmetric",
+)
+
+
 def select_diverse_elites(
     archive: OptimizerArchive,
     niche_gids: Sequence[str],
-    max_elites: int = 10,
+    max_elites: int = 14,
 ) -> list[str]:
-    """Select breeding elites keeping at most 1 representative per dual-phase shape_label."""
+    """Select breeding elites preserving both niche champions and distinct formation families."""
     selected: list[str] = []
     seen_shapes: set[str] = set()
     ranked_niches = sorted(
@@ -487,7 +506,25 @@ def select_diverse_elites(
             if len(selected) >= max_elites:
                 return selected
 
-    for gid in _rank_gids(archive, list(archive.genomes), "underdog"):
+    ranked_all = _rank_gids(archive, list(archive.genomes), "underdog")
+    for fam_key in _ELITE_BREEDING_FAMILIES:
+        if len(selected) >= max_elites:
+            return selected
+        spec = _FAMILY_SPEC_BY_KEY.get(fam_key)
+        if spec is None:
+            continue
+        if any(spec.matches(archive.genomes[eid]) for eid in selected):
+            continue
+        for gid in ranked_all:
+            g = archive.genomes[gid]
+            if g.shape_label in seen_shapes:
+                continue
+            if spec.matches(g):
+                selected.append(gid)
+                seen_shapes.add(g.shape_label)
+                break
+
+    for gid in ranked_all:
         shape = archive.genomes[gid].shape_label
         if shape not in seen_shapes:
             selected.append(gid)
@@ -513,49 +550,105 @@ def _run_evolution_generation(
     allow_s2b: bool,
     cooldown_seconds: float = 0.0,
 ) -> None:
-    """Run one MAP-Elites generation with shape-diverse elites, random immigrants, and Successive Halving."""
+    """Run one MAP-Elites generation with systematic formation sweeping, diverse elites, and Successive Halving."""
     niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
-    elite_gids = select_diverse_elites(archive, [v[0] for v in niches.values()], max_elites=10)
+    elite_gids = select_diverse_elites(archive, [v[0] for v in niches.values()], max_elites=14)
     all_gids = list(archive.genomes.keys())
+    ranked_all = _rank_gids(archive, all_gids, "underdog")
+    reference_elites = [archive.genomes[gid] for gid in ranked_all[:3]]
+
+    top_ip_shapes: list[tuple[str, ...]] = []
+    seen_top_ip: set[frozenset[str]] = set()
+    top_oop_shapes: list[tuple[str, ...]] = []
+    seen_top_oop: set[frozenset[str]] = set()
+    for gid in ranked_all:
+        g = archive.genomes[gid]
+        ip_t = tuple(g.ip_positions[1:])
+        oop_t = tuple(g.oop_positions[1:])
+        if frozenset(ip_t) not in seen_top_ip and len(top_ip_shapes) < 25:
+            seen_top_ip.add(frozenset(ip_t))
+            top_ip_shapes.append(ip_t)
+        if frozenset(oop_t) not in seen_top_oop and len(top_oop_shapes) < 25:
+            seen_top_oop.add(frozenset(oop_t))
+            top_oop_shapes.append(oop_t)
+        if len(top_ip_shapes) >= 25 and len(top_oop_shapes) >= 25:
+            break
+
     shape_counts = Counter(g.shape_label for g in archive.genomes.values())
     min_shape_cnt = min(shape_counts.values(), default=0)
     rare_gids = [
         gid for gid, g in archive.genomes.items() if shape_counts[g.shape_label] <= max(2, min_shape_cnt + 1)
     ] or all_gids
 
-    offspring: list[TacticGenome] = []
-    attempts = 0
+    offspring_pairs: list[tuple[str, TacticGenome]] = []
+    seen_new_ids: set[str] = set()
     target_immigrants = min(immigrants_count, offspring_count)
-    fresh_target = (target_immigrants + 1) // 2
-    while len(offspring) < offspring_count and attempts < offspring_count * 10:
+
+    if target_immigrants > 0:
+        sweep_target = max(1, (target_immigrants * 4) // 5)
+        swept = select_uncovered_formation_candidates(
+            list(archive.genomes.values()),
+            bridge.domain,
+            rng,
+            count=sweep_target,
+            reference_elites=reference_elites,
+            top_ip_shapes=top_ip_shapes,
+            top_oop_shapes=top_oop_shapes,
+        )
+        for tag, child in swept:
+            if child.genome_id not in archive.genomes and child.genome_id not in seen_new_ids:
+                seen_new_ids.add(child.genome_id)
+                offspring_pairs.append((tag, child))
+
+    attempts = 0
+    while len(offspring_pairs) < offspring_count and attempts < offspring_count * 12:
         attempts += 1
-        if len(offspring) < fresh_target:
-            child = build_random_diverse_genome(bridge.domain, rng)
-        elif len(offspring) < target_immigrants and rare_gids:
+        if len(offspring_pairs) < target_immigrants and rare_gids:
             base = archive.genomes[rng.choice(rare_gids)]
             child = mutate(base, bridge.domain, rng, mode="macro_shape")
             child = mutate(child, bridge.domain, rng, mode="ti_tweak")
             child = mutate(child, bridge.domain, rng, mode="role_swap")
             child = mutate(child, bridge.domain, rng, mode="pi_tweak")
-        elif rng.random() < 0.35 and len(elite_gids) >= 2:
+            tag = "rare_evo"
+        elif rng.random() < 0.40 and len(elite_gids) >= 2:
             pa, pb = rng.sample(elite_gids, 2)
             child = crossover(archive.genomes[pa], archive.genomes[pb], bridge.domain, rng)
             child = mutate(child, bridge.domain, rng)
+            tag = "evo"
         elif elite_gids:
             parent = archive.genomes[rng.choice(elite_gids)]
             child = mutate(parent, bridge.domain, rng)
+            tag = "evo"
         elif all_gids:
             child = mutate(archive.genomes[rng.choice(all_gids)], bridge.domain, rng)
+            tag = "evo"
         else:
             child = build_random_diverse_genome(bridge.domain, rng)
+            tag = "evo"
 
-        if child.genome_id not in archive.genomes and all(c.genome_id != child.genome_id for c in offspring):
-            offspring.append(child)
+        if child.genome_id not in archive.genomes and child.genome_id not in seen_new_ids:
+            seen_new_ids.add(child.genome_id)
+            offspring_pairs.append((tag, child))
 
-    if not offspring:
+    if not offspring_pairs:
         return
 
-    off_gids = [archive.register_genome(g, origin=f"evo_gen{gen}", generation=gen) for g in offspring]
+    off_gids: list[str] = []
+    off_tags: dict[str, str] = {}
+    for tag, child in offspring_pairs:
+        gid = archive.register_genome(child, origin=f"{tag}_gen{gen}", generation=gen)
+        off_gids.append(gid)
+        off_tags[gid] = tag
+
+    cov = compute_formation_coverage_stats(list(archive.genomes.values()))
+    print(
+        f"[FormationSweep G{gen}] 核心 {cov['core_covered']}/{cov['core_total']} | "
+        f"对称无球 {cov['realistic_oop_covered']}/{cov['realistic_oop_total']} | "
+        f"对称有球 {cov['realistic_ip_covered']}/{cov['realistic_ip_total']} | "
+        f"累计双阶段 {cov['unique_dual_pairs']} 种",
+        flush=True,
+    )
+
     _evaluate_missing(
         bridge,
         archive,
@@ -583,6 +676,23 @@ def _run_evolution_generation(
                 if screening_score(archive.stats_for(gid, "underdog")) >= baseline_cutoff - 0.18:
                     promising.append(gid)
                     break
+
+    best_swept_gid: str | None = None
+    best_swept_34_gid: str | None = None
+    for gid in ranked_off:
+        if gid in promising or not off_tags.get(gid, "").startswith("sweep_"):
+            continue
+        sc_val = screening_score(archive.stats_for(gid, "underdog"))
+        if best_swept_gid is None and sc_val >= baseline_cutoff - 0.18:
+            best_swept_gid = gid
+        if best_swept_34_gid is None and archive.genomes[gid].oop_defenders_count in (3, 4) and sc_val >= baseline_cutoff - 0.22:
+            best_swept_34_gid = gid
+        if best_swept_gid and best_swept_34_gid:
+            break
+    picked_sweep = best_swept_34_gid or best_swept_gid
+    if picked_sweep is not None and picked_sweep not in promising:
+        promising.append(picked_sweep)
+
     _evaluate_missing(
         bridge,
         archive,
