@@ -820,6 +820,10 @@ _OOP_TEMPLATES_BY_BACKS: dict[int, tuple[tuple[str, ...], ...]] = {
         ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "STL", "STR"),
         ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
         ("DL", "DCL", "DCR", "DR", "MCL", "MCR", "AML", "STL", "STR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "ST", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMCL", "AMCR", "ST"),
     ),
     5: (
         ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"),
@@ -828,6 +832,12 @@ _OOP_TEMPLATES_BY_BACKS: dict[int, tuple[tuple[str, ...], ...]] = {
         ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "ST"),
         ("DL", "DCL", "DC", "DCR", "DR", "ML", "MCL", "MCR", "MR", "ST"),
         ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DMC", "MCL", "MCR", "STL", "STR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMC", "STL", "STR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "STL", "ST", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "STL", "ST", "STR"),
     ),
 }
 
@@ -846,6 +856,176 @@ _IP_DIVERSE_TEMPLATES: tuple[tuple[str, ...], ...] = (
     ("DCL", "DC", "DCR", "WBL", "DMC", "MCL", "MCR", "WBR", "STL", "STR"),
     ("DCL", "DCR", "WBL", "DMC", "WBR", "AMCL", "AMCR", "AML", "ST", "AMR"),
     ("DCL", "DC", "DCR", "DML", "DMR", "AML", "MCL", "MCR", "AMR", "ST"),
+    ("DCL", "DC", "DCR", "DMC", "AML", "AMCL", "STL", "STR", "AMCR", "AMR"),
+    ("DCL", "DCR", "DML", "DMC", "DMR", "AML", "AMCL", "ST", "AMCR", "AMR"),
+    ("DCL", "DCR", "DML", "DMC", "DMR", "MCL", "MCR", "AML", "ST", "AMR"),
+    ("DCL", "DC", "DCR", "DML", "DMR", "AML", "AMCL", "AMC", "AMCR", "AMR"),
+    ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR"),
+    ("DCL", "DC", "DCR", "WBL", "DML", "DMR", "WBR", "STL", "ST", "STR"),
+    ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "ST", "STR"),
+    ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+    ("DCL", "DC", "DCR", "DML", "DMR", "WBR", "AML", "AMCL", "AMCR", "ST"),
+)
+
+# Curated dual-phase archetypes: (archetype_name, ip_outfield, oop_outfield) closing cross-phase blind spots
+_DUAL_PHASE_ARCHETYPES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    # 1. Wide attackers (AML/AMR or ML/MR) dropping to fullbacks (DL/DR) or wingbacks (WBL/WBR)
+    (
+        "winger_to_fb_532",
+        ("DCL", "DC", "DCR", "DMC", "MCL", "MCR", "AML", "AMC", "AMR", "ST"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "STR"),
+    ),
+    (
+        "winger_to_fb_5221",
+        ("DCL", "DC", "DCR", "DMC", "AML", "AMCL", "AMCR", "AMR", "STL", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+    ),
+    (
+        "winger_to_wb_3421",
+        ("DCL", "DC", "DCR", "MCL", "MCR", "AML", "AMCL", "AMCR", "AMR", "ST"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMCL", "AMCR", "ST"),
+    ),
+    (
+        "winger_to_wb_352",
+        ("DCL", "DC", "DCR", "DMC", "MCL", "MCR", "AML", "AMR", "STL", "STR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DMC", "MCL", "MCR", "STL", "STR"),
+    ),
+    (
+        "widemid_to_fb_523",
+        ("DCL", "DC", "DCR", "DML", "DMR", "ML", "MR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"),
+    ),
+    (
+        "widemid_to_wb_343",
+        ("DCL", "DC", "DCR", "DMC", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DMC", "MCL", "MCR", "STL", "STR"),
+    ),
+    # 2. Inverted fullbacks (DML/DMR or MCL/MCR -> DL/DR) and asymmetric 4->3-back shifts
+    (
+        "ifb_235_to_4123",
+        ("DCL", "DCR", "DML", "DMC", "DMR", "AML", "AMCL", "AMCR", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+    ),
+    (
+        "ifb_2323_to_4141",
+        ("DCL", "DCR", "DML", "DMC", "DMR", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MCL", "MCR", "MR", "ST"),
+    ),
+    (
+        "ifb_iwb_to_mc_433",
+        ("DCL", "DCR", "DMC", "MCL", "MCR", "ML", "MR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "ML", "MR", "AML", "ST", "AMR"),
+    ),
+    (
+        "asym_433_lb_tucks_rb_wbr",
+        ("DCL", "DC", "DCR", "DMC", "MCL", "MCR", "WBR", "AML", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "STL", "STR"),
+    ),
+    (
+        "asym_442_rb_tucks_lb_wbl",
+        ("DCL", "DC", "DCR", "WBL", "DML", "DMR", "MCL", "MCR", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "MCL", "MCR", "STL", "STR"),
+    ),
+    # 3. Libero / half-back (DMC or MC -> DC)
+    (
+        "libero_dmc_to_dc_4back",
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "MCL", "MCR", "AML", "ST", "AMR"),
+    ),
+    (
+        "libero_dmc_box_to_523",
+        ("DCL", "DCR", "WBL", "DMC", "WBR", "MCL", "MCR", "AML", "ST", "AMR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "MCL", "MCR", "AML", "ST", "AMR"),
+    ),
+    (
+        "libero_mc_to_dc_3241",
+        ("DCL", "DCR", "WBL", "DML", "DMR", "WBR", "MC", "AMCL", "AMCR", "ST"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+    ),
+    # 4. Strikerless 0-ST systems
+    (
+        "strikerless_4240",
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR"),
+    ),
+    (
+        "strikerless_3250_to_5230",
+        ("DCL", "DC", "DCR", "DML", "DMR", "AML", "AMCL", "AMC", "AMCR", "AMR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR"),
+    ),
+    (
+        "strikerless_wb_3430",
+        ("DCL", "DC", "DCR", "MCL", "MCR", "AML", "AMCL", "AMC", "AMCR", "AMR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMCL", "AMC", "AMCR"),
+    ),
+    (
+        "strikerless_41230_to_4420",
+        ("DCL", "DCR", "WBL", "DMC", "WBR", "MCL", "MCR", "AML", "AMC", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "AMCL", "AMCR"),
+    ),
+    # 5. Triple-striker 3-ST overload (STL, ST, STR)
+    (
+        "triple_st_433_practical",
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "ST", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "ST", "STR"),
+    ),
+    (
+        "triple_st_343_wb",
+        ("DCL", "DC", "DCR", "WBL", "DML", "DMR", "WBR", "STL", "ST", "STR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "STL", "ST", "STR"),
+    ),
+    (
+        "triple_st_3412_to_523",
+        ("DCL", "DC", "DCR", "DML", "DMR", "MCL", "MCR", "STL", "ST", "STR"),
+        ("DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "STL", "ST", "STR"),
+    ),
+    (
+        "triple_st_235_to_433",
+        ("DCL", "DCR", "DML", "DMC", "DMR", "AMCL", "AMCR", "STL", "ST", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "ST", "STR"),
+    ),
+    # 6. False-9 / Diamond / AM<->MC / Dual-ST<->Wide shifts
+    (
+        "false9_amc_to_st_diamond",
+        ("DCL", "DCR", "WBL", "DMC", "WBR", "MCL", "MCR", "AMC", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+    ),
+    (
+        "diamond_41212_narrow",
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+    ),
+    (
+        "am_to_mc_4231_to_451",
+        ("DCL", "DCR", "WBL", "DMC", "WBR", "AML", "AMCL", "AMCR", "AMR", "ST"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "AMR", "ST"),
+    ),
+    (
+        "st_pair_to_433_wingers",
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AMC", "STL", "STR"),
+        ("DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"),
+    ),
+    # 7. Genuine OOP Wingbacks (WBL/WBR) & aggressive 4-2-4 <-> 4-4-2 press
+    (
+        "oop_wb_3421_box",
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMCL", "AMCR", "ST"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMR", "AMCL", "AMCR", "ST"),
+    ),
+    (
+        "oop_wb_343_direct",
+        ("DCL", "DC", "DCR", "WBL", "DMR", "DML", "WBR", "AML", "ST", "AMR"),
+        ("DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AML", "ST", "AMR"),
+    ),
+    (
+        "press_424_to_442",
+        ("DL", "DCL", "DCR", "DR", "MCL", "MCR", "AML", "STL", "STR", "AMR"),
+        ("DL", "DCL", "DCR", "DR", "ML", "MCL", "MCR", "MR", "STL", "STR"),
+    ),
+    (
+        "back3_pure_352",
+        ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AMC", "STL", "STR"),
+        ("DCL", "DC", "DCR", "ML", "MCL", "MCR", "MR", "AMC", "STL", "STR"),
+    ),
 )
 
 _STYLE_TI_OVERRIDES: tuple[dict[str, str], ...] = (
@@ -896,6 +1076,71 @@ _STYLE_TI_OVERRIDES: tuple[dict[str, str], ...] = (
         "DefensiveTransition": "重新组织防守",
         "CrossEngagement": "允许传中",
     },
+    {
+        "PassingDirectness": "直传",
+        "Tempo": "极高",
+        "AttackingWidth": "极宽",
+        "Crossing": "低平传中",
+        "ShotsFromDistance": "减少远射",
+        "AttackingTransition": "立刻反击",
+        "PassReception": "传入空当",
+        "DefensiveLine": "标准",
+        "LineOfEngagement": "高位逼抢",
+        "TriggerPress": "标准",
+        "DefensiveTransition": "立即反抢",
+        "Tackling": "凶狠铲抢",
+        "PressingTrap": "诱导至边路",
+        "CrossEngagement": "允许传中",
+        "PreventShortGKDistribution": "是",
+        "GoalKicks": "短传",
+    },
+    {
+        "PassingDirectness": "直传",
+        "Tempo": "极高",
+        "AttackingWidth": "极宽",
+        "Dribbling": "更多盘带突破",
+        "BuildUpStrategy": "通过传递破解逼抢",
+        "PlayForSetPieces": "争取定位球",
+        "DefensiveLine": "较高",
+        "LineOfEngagement": "高位逼抢",
+        "TriggerPress": "较多",
+        "DefensiveTransition": "立即反抢",
+        "Tackling": "凶狠铲抢",
+        "PressingTrap": "诱导至边路",
+        "CrossEngagement": "允许传中",
+        "PreventShortGKDistribution": "是",
+    },
+    {
+        "PassingDirectness": "标准",
+        "Tempo": "极高",
+        "AttackingWidth": "极宽",
+        "SupportingRunsSecondary": "两翼外套",
+        "AttackingTransition": "立刻反击",
+        "PassReception": "传入空当",
+        "Crossing": "低平传中",
+        "DefensiveLine": "标准",
+        "LineOfEngagement": "高位逼抢",
+        "TriggerPress": "标准",
+        "DefensiveTransition": "立即反抢",
+        "Tackling": "凶狠铲抢",
+        "CrossEngagement": "允许传中",
+        "PreventShortGKDistribution": "是",
+    },
+    {
+        "PassingDirectness": "短传",
+        "Tempo": "极高",
+        "AttackingWidth": "较宽",
+        "SupportingRuns": "两翼内套",
+        "BuildUpStrategy": "通过传递破解逼抢",
+        "ShotsFromDistance": "减少远射",
+        "DefensiveLine": "较高",
+        "LineOfEngagement": "高位逼抢",
+        "TriggerPress": "较多",
+        "DefensiveTransition": "立即反抢",
+        "Tackling": "凶狠铲抢",
+        "PreventShortGKDistribution": "是",
+        "GoalKicks": "短传",
+    },
 )
 
 
@@ -939,22 +1184,33 @@ def _build_random_phase_cells(
 
 
 def build_random_diverse_genome(domain: CatalogDomain, rng: random.Random) -> TacticGenome:
-    """Build a fresh legal dual-phase tactic covering 3/4/5-back shapes and diverse styles."""
-    back_bucket = rng.choice((3, 4, 5))
-    oop_outfield = list(rng.choice(_OOP_TEMPLATES_BY_BACKS[back_bucket]))
-    if rng.random() < 0.45:
-        mutated_oop = _mutate_positions_symmetric_or_single(["GK"] + oop_outfield, domain, rng)
-        oop_outfield = mutated_oop[1:]
-
-    if rng.random() < 0.25:
-        ip_outfield = list(oop_outfield)
+    """Build a fresh legal dual-phase tactic covering curated archetypes, 3/4/5-back shapes, and diverse styles."""
+    if rng.random() < 0.55:
+        _, ip_tpl, oop_tpl = rng.choice(_DUAL_PHASE_ARCHETYPES)
+        ip_outfield = list(ip_tpl)
+        oop_outfield = list(oop_tpl)
+        if rng.random() < 0.25:
+            target = rng.choice((0, 1))
+            if target == 0:
+                ip_outfield = _mutate_positions_symmetric_or_single(["GK"] + ip_outfield, domain, rng)[1:]
+            else:
+                oop_outfield = _mutate_positions_symmetric_or_single(["GK"] + oop_outfield, domain, rng)[1:]
     else:
-        ip_outfield = list(rng.choice(_IP_DIVERSE_TEMPLATES))
-        if rng.random() < 0.50:
-            mutated_ip = _mutate_positions_symmetric_or_single(["GK"] + ip_outfield, domain, rng)
-            ip_outfield = mutated_ip[1:]
+        back_bucket = rng.choice((3, 4, 5))
+        oop_outfield = list(rng.choice(_OOP_TEMPLATES_BY_BACKS[back_bucket]))
+        if rng.random() < 0.45:
+            mutated_oop = _mutate_positions_symmetric_or_single(["GK"] + oop_outfield, domain, rng)
+            oop_outfield = mutated_oop[1:]
 
-    mentality = rng.randint(3, 6)
+        if rng.random() < 0.25:
+            ip_outfield = list(oop_outfield)
+        else:
+            ip_outfield = list(rng.choice(_IP_DIVERSE_TEMPLATES))
+            if rng.random() < 0.50:
+                mutated_ip = _mutate_positions_symmetric_or_single(["GK"] + ip_outfield, domain, rng)
+                ip_outfield = mutated_ip[1:]
+
+    mentality = rng.choices((4, 5, 6, 7), weights=(0.10, 0.25, 0.50, 0.15))[0]
     inst = dict(domain.ti_defaults)
     style = rng.choice(_STYLE_TI_OVERRIDES)
     for ti_name, opt_label in style.items():
@@ -977,12 +1233,76 @@ def build_random_diverse_genome(domain: CatalogDomain, rng: random.Random) -> Ta
     return validate_and_repair(cand, domain, rng)
 
 
+def _apply_phase_archetype_shift(
+    ip_cells: list[dict[str, Any]],
+    oop_cells: list[dict[str, Any]],
+    rng: random.Random,
+) -> None:
+    """Mutate IP/OOP formation pairing using purposeful dual-phase football shifts."""
+    ip_set = {c["position"] for c in ip_cells[1:]}
+    oop_set = {c["position"] for c in oop_cells[1:]}
+    candidates: list[tuple[int, dict[str, str]]] = []
+
+    # 1. Wide line shifts (winger <-> fullback/wingback, OOP FB <-> WB)
+    if {"DL", "DR"}.issubset(oop_set) and not ({"WBL", "WBR"} & oop_set):
+        candidates.append((1, {"DL": "WBL", "DR": "WBR"}))
+    if {"WBL", "WBR"}.issubset(oop_set) and not ({"DL", "DR"} & oop_set):
+        candidates.append((1, {"WBL": "DL", "WBR": "DR"}))
+    if {"WBL", "WBR"}.issubset(ip_set) and not ({"AML", "AMR"} & ip_set):
+        candidates.append((0, {"WBL": "AML", "WBR": "AMR"}))
+    if {"WBL", "WBR"}.issubset(ip_set) and not ({"ML", "MR"} & ip_set):
+        candidates.append((0, {"WBL": "ML", "WBR": "MR"}))
+    if {"AML", "AMR"}.issubset(oop_set) and not ({"ML", "MR"} & oop_set):
+        candidates.append((1, {"AML": "ML", "AMR": "MR"}))
+    if {"AML", "AMR"}.issubset(oop_set) and not ({"WBL", "WBR", "DL", "DR"} & oop_set):
+        candidates.append((1, {"AML": "WBL", "AMR": "WBR"}))
+
+    # 2. Libero / half-back (DC <-> DMC / MC)
+    if "DC" in ip_set and "DMC" not in ip_set:
+        candidates.append((0, {"DC": "DMC"}))
+    if "DMC" in ip_set and "DC" not in ip_set:
+        candidates.append((0, {"DMC": "DC"}))
+
+    # 3. Inverted fullbacks (DL/DR <-> DML/DMR or MCL/MCR in IP)
+    if {"DL", "DR"}.issubset(ip_set) and not ({"DML", "DMR"} & ip_set):
+        candidates.append((0, {"DL": "DML", "DR": "DMR"}))
+    if {"DL", "DR"}.issubset(ip_set) and not ({"MCL", "MCR"} & ip_set):
+        candidates.append((0, {"DL": "MCL", "DR": "MCR"}))
+
+    # 4. Striker count & false-9 / asymmetric shifts
+    if "ST" in ip_set and "AMC" not in ip_set:
+        candidates.append((0, {"ST": "AMC"}))
+    if "AMC" in ip_set and "ST" not in ip_set:
+        candidates.append((0, {"AMC": "ST"}))
+    if "ST" in oop_set and "AMC" not in oop_set:
+        candidates.append((1, {"ST": "AMC"}))
+    if {"STL", "STR"}.issubset(ip_set) and "AMC" in ip_set and "ST" not in ip_set:
+        candidates.append((0, {"AMC": "ST"}))
+    if "ST" in ip_set and "MC" in ip_set and not ({"STL", "STR"} & ip_set):
+        candidates.append((0, {"MC": "STL", "ST": "STR"}))
+
+    if candidates and rng.random() < 0.70:
+        phase, repl = rng.choice(candidates)
+        cells = ip_cells if phase == 0 else oop_cells
+        for c in cells[1:]:
+            if c["position"] in repl:
+                c["position"] = repl[c["position"]]
+    else:
+        _, ip_tpl, oop_tpl = rng.choice(_DUAL_PHASE_ARCHETYPES)
+        if rng.random() < 0.5:
+            for c, p in zip(ip_cells[1:], ip_tpl):
+                c["position"] = p
+        else:
+            for c, p in zip(oop_cells[1:], oop_tpl):
+                c["position"] = p
+
+
 def mutate(genome: TacticGenome, domain: CatalogDomain, rng: random.Random, mode: str | None = None) -> TacticGenome:
     """Mutate a TacticGenome while guaranteeing full catalog validity."""
     if mode is None:
         mode = rng.choices(
-            ["role_swap", "ti_tweak", "pi_tweak", "macro_shape"],
-            weights=[0.25, 0.20, 0.20, 0.35],
+            ["role_swap", "ti_tweak", "pi_tweak", "macro_shape", "phase_archetype_shift"],
+            weights=[0.22, 0.18, 0.18, 0.27, 0.15],
         )[0]
 
     mentality = genome.mentality
@@ -997,6 +1317,9 @@ def mutate(genome: TacticGenome, domain: CatalogDomain, rng: random.Random, mode
             new_pos = _mutate_positions_symmetric_or_single([c["position"] for c in cells], domain, rng)
             for idx, p in enumerate(new_pos):
                 cells[idx]["position"] = p
+
+    elif mode == "phase_archetype_shift":
+        _apply_phase_archetype_shift(ip_cells, oop_cells, rng)
 
     elif mode == "role_swap":
         n_changes = rng.randint(1, 3)

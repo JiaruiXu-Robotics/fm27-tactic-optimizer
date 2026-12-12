@@ -132,7 +132,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         default_max_hours=0.0,
         default_max_matches=0,
         marathon_cycle_gens=5,
-        random_immigrants_per_gen=5,
+        random_immigrants_per_gen=7,
         default_report_interval_min=30.0,
         pi_refine_rounds=2,
     ),

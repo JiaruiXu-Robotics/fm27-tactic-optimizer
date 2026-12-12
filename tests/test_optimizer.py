@@ -16,9 +16,12 @@ from optimizer.archive import PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 from optimizer.complexity import compute_complexity_from_dicts
 from optimizer.engine_bridge import EngineBridge, is_steam_running
 from optimizer.genome import (
+    _DUAL_PHASE_ARCHETYPES,
     _PI_BUNDLE_SPECS,
+    _STYLE_TI_OVERRIDES,
     CatalogDomain,
     TacticGenome,
+    _build_random_phase_cells,
     build_initial_seeds,
     build_random_diverse_genome,
     crossover,
@@ -1225,6 +1228,75 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertEqual(arch.genomes[winner_gid].mentality, 5)
             self.assertGreaterEqual(len(arch.rows_for(winner_gid, "underdog")), 200)
             arch.close()
+
+    def test_expanded_dual_phase_archetypes_and_styles_all_valid(self) -> None:
+        self.assertGreaterEqual(len(_DUAL_PHASE_ARCHETYPES), 30)
+        self.assertGreaterEqual(len(_STYLE_TI_OVERRIDES), 8)
+        rng = random.Random(4242)
+
+        all_shifts: set[tuple[str, str]] = set()
+        oop_positions_seen: set[str] = set()
+        ip_striker_counts: set[int] = set()
+
+        for name, ip_tpl, oop_tpl in _DUAL_PHASE_ARCHETYPES:
+            self.assertEqual(len(ip_tpl), 10, name)
+            self.assertEqual(len(set(ip_tpl)), 10, name)
+            self.assertEqual(len(oop_tpl), 10, name)
+            self.assertEqual(len(set(oop_tpl)), 10, name)
+            ip_cells = _build_random_phase_cells(list(ip_tpl), 0, self.domain, rng)
+            oop_cells = _build_random_phase_cells(list(oop_tpl), 1, self.domain, rng)
+            g = validate_and_repair(
+                TacticGenome(6, dict(self.domain.ti_defaults), tuple(ip_cells), tuple(oop_cells)),
+                self.domain,
+                rng,
+            )
+            self._assert_valid_genome(g)
+            self.assertEqual({c["position"] for c in g.ip_cells[1:]}, set(ip_tpl), name)
+            self.assertEqual({c["position"] for c in g.oop_cells[1:]}, set(oop_tpl), name)
+            oop_positions_seen.update(c["position"] for c in g.oop_cells[1:])
+            ip_striker_counts.add(sum(1 for c in g.ip_cells[1:] if c["position"] in ("STL", "ST", "STR")))
+            for ip_c, oop_c in zip(g.ip_cells[1:], g.oop_cells[1:]):
+                all_shifts.add((ip_c["position"], oop_c["position"]))
+
+        # Confirm previously missing tactical blind spots are now intentionally represented
+        self.assertIn(("AML", "DL"), all_shifts)
+        self.assertIn(("AMR", "DR"), all_shifts)
+        self.assertIn(("AML", "WBL"), all_shifts)
+        self.assertIn(("AMR", "WBR"), all_shifts)
+        self.assertIn(("DML", "DL"), all_shifts)
+        self.assertIn(("DMR", "DR"), all_shifts)
+        self.assertIn(("DMC", "DC"), all_shifts)
+        self.assertTrue({"WBL", "WBR"}.issubset(oop_positions_seen))
+        self.assertTrue({0, 1, 2, 3}.issubset(ip_striker_counts))
+
+        # Validate every style TI override resolves without error and has no TI conflict
+        base_seed = build_initial_seeds(self.domain)[0]
+        for idx, style in enumerate(_STYLE_TI_OVERRIDES):
+            inst = dict(self.domain.ti_defaults)
+            for ti_name, opt_label in style.items():
+                self.assertIn(ti_name, self.domain.ti_by_name, f"style[{idx}]")
+                inst[str(self.domain.ti_by_name[ti_name]["id"])] = self.domain.ti_option_id(ti_name, opt_label)
+            g = validate_and_repair(
+                TacticGenome(6, inst, base_seed.ip_cells, base_seed.oop_cells),
+                self.domain,
+                rng,
+            )
+            self._assert_valid_genome(g)
+
+    def test_phase_archetype_shift_mutation_and_seed_ids_unchanged(self) -> None:
+        seeds = build_initial_seeds(self.domain)
+        self.assertGreaterEqual(len(seeds), 28)
+        for s in seeds:
+            self._assert_valid_genome(s)
+
+        rng = random.Random(2027)
+        shapes = set()
+        for i in range(60):
+            base = seeds[i % len(seeds)]
+            mutated = mutate(base, self.domain, rng, mode="phase_archetype_shift")
+            self._assert_valid_genome(mutated)
+            shapes.add(mutated.shape_label)
+        self.assertGreaterEqual(len(shapes), 15)
 
 
 if __name__ == "__main__":
