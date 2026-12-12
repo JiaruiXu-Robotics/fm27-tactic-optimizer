@@ -893,6 +893,9 @@ class TestPublicReportAndPublisher(unittest.TestCase):
             self.assertIn("有球阶段", html_txt)
             self.assertIn("攻防转换", html_txt)
             self.assertIn("无球阶段", html_txt)
+            self.assertIn("background:#ffffff", html_txt)
+            self.assertIn("class='champ-badges'", html_txt)
+            self.assertIn("<h3>冠军 #1 · 弱队越级总冠军（无限制双阶段）", html_txt)
             for content in (html_txt, md_txt):
                 self.assertNotIn(str(run_dir), content)
                 self.assertNotIn(str(docs_dir), content)

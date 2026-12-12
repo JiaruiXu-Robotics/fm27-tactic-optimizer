@@ -237,8 +237,9 @@ def generate_reports(
         e = archive.stats_for(gid, "even")
         f = archive.stats_for(gid, "favourite")
         matching_titles = [r["spec"].title for r in champ_rows if r["gid"] == gid]
+        title_prefix = " / ".join(matching_titles) if matching_titles else f"冠军 #{idx}"
         exp_path = exported_files.get(gid)
-        md_lines.append(f"### 冠军 #{idx}：`{g.shape_label}` (`{gid[:8]}`)")
+        md_lines.append(f"### 冠军 #{idx} · {title_prefix}：`{g.shape_label}` (`{gid[:8]}`)")
         md_lines.append(f"- **适用情境**: {' / '.join(matching_titles)}")
         if exp_path:
             if public_mode:
@@ -326,6 +327,18 @@ def generate_reports(
     for idx, gid in enumerate(unique_gids, 1):
         g = archive.genomes[gid]
         comp = g.complexity()
+        matching_titles = [r["spec"].title for r in champ_rows if r["gid"] == gid]
+        if len(matching_titles) == 1:
+            heading_title = f"冠军 #{idx} · {esc(matching_titles[0])}"
+        elif len(matching_titles) > 1:
+            heading_title = f"冠军 #{idx} · {esc(matching_titles[0])} 等 {len(matching_titles)} 项冠军"
+        else:
+            heading_title = f"冠军 #{idx}"
+        badges_html = (
+            f"<div class='champ-badges'>{''.join(f'<span class=\"champ-badge\">{esc(t)}</span>' for t in matching_titles)}</div>"
+            if matching_titles
+            else ""
+        )
         ti_items = _ti_summary_lines(g, domain)
         ti_html = " · ".join(f"<span><b>{esc(k)}</b>: {esc(v)}</span>" for k, v in ti_items) if ti_items else "全部标准"
         ti_grouped = _ti_grouped_full_lines(g, domain)
@@ -368,7 +381,8 @@ def generate_reports(
         else:
             file_html = "待同步" if public_mode else "-"
         detail_blocks.append(
-            f"<div class='card'><h3>冠军 #{idx}：<code>{esc(g.shape_label)}</code> ({esc(gid[:8])})</h3>"
+            f"<div class='card'><h3>{heading_title}：<code>{esc(g.shape_label)}</code> <span class='gid-tag'>({esc(gid[:8])})</span></h3>"
+            f"{badges_html}"
             f"<p><b>心态:</b> {esc(MENTALITY_LABELS.get(g.mentality, str(g.mentality)))} | "
             f"<b>复杂度:</b> 球队 {comp.team_raw}/49 · 综合 {comp.total_score_0_100}/100 | "
             f"<b>无球换位:</b> {g.phase_shift_count} 人 | <b>文件:</b> {file_html}</p>"
@@ -418,38 +432,45 @@ def generate_reports(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {refresh_meta}<title>FM27 (27.2.0) 多情境自动化战术寻优实时看板</title>
 <style>
-body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:20px;line-height:1.55}}
-.wrap{{max-width:1280px;margin:0 auto}}
-h1,h2,h3{{color:#f8fafc;margin-top:0.6em}}
-.kpi-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:16px 0}}
-.kpi{{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px 16px}}
-.kpi-label{{color:#94a3b8;font-size:12px;margin-bottom:4px}}
-.kpi-val{{color:#f8fafc;font-size:20px;font-weight:700}}
-.kpi-sub{{color:#38bdf8;font-size:12px;margin-top:4px}}
-.meta{{background:#1e293b;padding:12px 16px;border-radius:10px;border:1px solid #334155;margin-bottom:20px;font-size:13px}}
-.table-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:12px 0 24px;border-radius:8px;border:1px solid #334155}}
-table{{width:100%;border-collapse:collapse;background:#1e293b;min-width:680px}}
-th,td{{padding:9px 11px;border-bottom:1px solid #334155;text-align:left;font-size:13px;vertical-align:top}}
-th{{background:#0b1220;color:#93c5fd;font-weight:600;white-space:nowrap}}
-code{{background:#0b1220;padding:2px 6px;border-radius:4px;color:#38bdf8;font-size:12px}}
-.card{{background:#1e293b;padding:16px 18px;border-radius:10px;border:1px solid #334155;margin-bottom:20px}}
-.dl-btn{{display:inline-block;background:#0284c7;color:#f8fafc;text-decoration:none;padding:4px 10px;border-radius:6px;font-size:12px;font-weight:600;white-space:nowrap}}
-.dl-btn:hover{{background:#0369a1}}
-.repo-link{{color:#38bdf8;text-decoration:none;font-weight:600;margin-left:8px}}
+body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#ffffff;color:#1e293b;margin:0;padding:28px 20px 48px;line-height:1.6;-webkit-font-smoothing:antialiased}}
+.wrap{{max-width:1240px;margin:0 auto}}
+h1{{color:#0f172a;font-size:26px;font-weight:700;letter-spacing:-0.015em;margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid #e2e8f0}}
+h2{{color:#0f172a;font-size:18px;font-weight:700;margin:30px 0 12px;padding-left:10px;border-left:3px solid #1e3a8a}}
+h3{{color:#0f172a;font-size:16px;font-weight:700;margin:0 0 10px;display:flex;flex-wrap:wrap;align-items:center;gap:6px}}
+.gid-tag{{color:#64748b;font-weight:500;font-size:13px}}
+.champ-badges{{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}}
+.champ-badge{{display:inline-block;background:#fefce8;color:#854d0e;border:1px solid #fde68a;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600}}
+.kpi-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}}
+.kpi{{background:#f8fafc;border:1px solid #e2e8f0;border-top:3px solid #1e3a8a;border-radius:10px;padding:14px 16px}}
+.kpi-label{{color:#64748b;font-size:12px;font-weight:600;margin-bottom:4px}}
+.kpi-val{{color:#0f172a;font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}}
+.kpi-sub{{color:#1d4ed8;font-size:12px;margin-top:4px;font-variant-numeric:tabular-nums}}
+.meta{{background:#f8fafc;color:#475569;padding:11px 16px;border-radius:10px;border:1px solid #e2e8f0;margin-bottom:22px;font-size:13px}}
+.table-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:12px 0 24px;border-radius:10px;border:1px solid #e2e8f0;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.03)}}
+table{{width:100%;border-collapse:collapse;background:#ffffff;min-width:680px;font-variant-numeric:tabular-nums}}
+th,td{{padding:10px 12px;border-bottom:1px solid #f1f5f9;text-align:left;font-size:13px;vertical-align:top;color:#334155}}
+tbody tr:last-child td{{border-bottom:none}}
+tbody tr:hover td{{background:#f8fafc}}
+th{{background:#f8fafc;color:#475569;font-weight:600;font-size:12px;border-bottom:1px solid #e2e8f0;white-space:nowrap}}
+code{{background:#f1f5f9;border:1px solid #e2e8f0;padding:2px 6px;border-radius:5px;color:#0f172a;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}}
+.card{{background:#ffffff;padding:18px 20px;border-radius:12px;border:1px solid #e2e8f0;box-shadow:0 1px 3px rgba(15,23,42,0.04),0 4px 14px rgba(15,23,42,0.025);margin-bottom:20px}}
+.dl-btn{{display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;padding:5px 12px;border-radius:7px;font-size:12px;font-weight:600;white-space:nowrap;transition:background 0.15s ease}}
+.dl-btn:hover{{background:#1e40af}}
+.repo-link{{color:#1d4ed8;text-decoration:none;font-weight:600;margin-left:8px}}
 .repo-link:hover{{text-decoration:underline}}
-.ti-details{{margin:8px 0 14px;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:8px 12px}}
-.ti-details summary{{cursor:pointer;color:#38bdf8;font-size:13px;font-weight:600;user-select:none}}
-.ti-details summary:hover{{color:#7dd3fc}}
+.ti-details{{margin:10px 0 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px}}
+.ti-details summary{{cursor:pointer;color:#1e3a8a;font-size:13px;font-weight:600;user-select:none}}
+.ti-details summary:hover{{color:#1d4ed8}}
 .ti-groups{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:10px}}
-.ti-group{{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px}}
-.ti-group-title{{color:#93c5fd;font-size:13px;font-weight:700;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #334155}}
+.ti-group{{background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:10px 12px}}
+.ti-group-title{{color:#0f172a;font-size:13px;font-weight:700;margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid #e2e8f0}}
 .ti-list{{list-style:none;margin:0;padding:0;font-size:12px}}
-.ti-list li{{padding:3px 0;display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed rgba(51,65,85,0.6)}}
+.ti-list li{{padding:4px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px dashed #e2e8f0}}
 .ti-list li:last-child{{border-bottom:none}}
-.ti-active b{{color:#f8fafc}}
-.ti-active span{{color:#38bdf8;font-weight:600}}
-.ti-default b,.ti-default span{{color:#64748b}}
-.muted,small{{color:#94a3b8}}
+.ti-active b{{color:#0f172a;font-weight:600}}
+.ti-active span{{color:#1d4ed8;font-weight:600;background:#eff6ff;border:1px solid #dbeafe;padding:1px 6px;border-radius:4px}}
+.ti-default b,.ti-default span{{color:#94a3b8}}
+.muted,small{{color:#64748b}}
 </style>
 </head>
 <body><div class="wrap">
