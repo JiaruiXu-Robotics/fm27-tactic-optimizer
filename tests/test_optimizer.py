@@ -30,13 +30,17 @@ from optimizer.publisher import publish_run_to_docs
 from optimizer.scoring import aggregate_matches, calc_xpts, paired_comparison
 from optimizer.search import (
     MODE_PRESETS,
+    RESTART_EXIT_CODE,
+    RESTART_FLAG_NAME,
     LiveCheckpointer,
     ModeConfig,
+    _HotRestartRequested,
     _evaluate_missing,
     apply_process_priority,
     build_schedule,
     disable_console_quick_edit,
     is_budget_exhausted,
+    main as search_main,
     parse_args,
     run_multi_round_refinement,
     select_diverse_elites,
@@ -477,6 +481,71 @@ class TestThrottleAndPriority(unittest.TestCase):
             self.assertEqual(sleeps, [2.5, 2.5, 2.5])
             self.assertEqual(arch.total_matches(), 120)
             arch.close()
+
+    def test_evaluate_missing_hot_restart_flag(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+        opps = [
+            OpponentPreset("opp_1", "4-2-3-1", "a.tac", {}),
+            OpponentPreset("opp_2", "4-4-2", "b.tac", {}),
+        ]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            work_dir = run_dir / "tmp"
+            work_dir.mkdir(parents=True)
+            flag_path = run_dir / RESTART_FLAG_NAME
+            arch = OptimizerArchive(run_dir / "opt.db")
+            gid = arch.register_genome(seed_g, "seed", 0)
+            sched = build_schedule(opps, "underdog", 80, base_seed=100000)
+
+            chunk_lengths: list[int] = []
+
+            class FlagTriggerBridge:
+                workers = 2
+
+                def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, wdir, *, cleanup_logs=True):
+                    chunk_lengths.append(len(jobs))
+                    flag_path.write_text("restart", encoding="utf8")
+                    return [
+                        {
+                            "genome_id": j["genome_id"],
+                            "tier": j["tier"],
+                            "opponent_id": j["opponent_id"],
+                            "opponent_formation": j["opponent_formation"],
+                            "venue": j["venue"],
+                            "seed": j["seed"],
+                            "goals_for": 1,
+                            "goals_against": 0,
+                            "xg_for": 1.4,
+                            "xg_against": 0.8,
+                            "shots_for": 10,
+                            "shots_against": 7,
+                            "possession_for": 0.49,
+                            "native_elapsed_s": 0.1,
+                        }
+                        for j in jobs
+                    ]
+
+            with self.assertRaises(_HotRestartRequested):
+                _evaluate_missing(
+                    bridge=FlagTriggerBridge(),
+                    archive=arch,
+                    opponents_by_id=opp_map,
+                    genome_ids=[gid],
+                    schedule=sched,
+                    work_dir=work_dir,
+                    label="TestHotRestart",
+                    cooldown_seconds=5.0,
+                )
+            self.assertEqual(chunk_lengths, [48])
+            self.assertEqual(arch.total_matches(), 48)
+            arch.close()
+
+        with patch("optimizer.search.run_optimization", side_effect=_HotRestartRequested("flag")):
+            rc = search_main(["--mode", "smoke"])
+        self.assertEqual(rc, RESTART_EXIT_CODE)
 
     def test_disable_console_quick_edit_mask_and_non_console(self) -> None:
         if sys.platform != "win32":

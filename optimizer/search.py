@@ -145,6 +145,13 @@ PRIORITY_WINDOWS_FLAGS: dict[str, int] = {
     "normal": 0x00000020,
 }
 
+RESTART_EXIT_CODE = 42
+RESTART_FLAG_NAME = ".restart_requested"
+
+
+class _HotRestartRequested(Exception):
+    """Raised cleanly between chunks when a graceful hot-reload restart flag file is detected."""
+
 
 def apply_process_priority(priority: str) -> str:
     """Set OS scheduling priority for this process (and inherited child engine processes)."""
@@ -258,7 +265,11 @@ def _evaluate_missing(
     work_dir: Path,
     label: str,
     cooldown_seconds: float = 0.0,
+    restart_flag: Path | None = None,
 ) -> int:
+    flag_path = Path(restart_flag) if restart_flag is not None else (Path(work_dir).parent / RESTART_FLAG_NAME)
+    if flag_path.is_file():
+        raise _HotRestartRequested(str(flag_path))
     jobs = _missing_jobs(archive, genome_ids, schedule)
     if not jobs:
         return 0
@@ -270,6 +281,8 @@ def _evaluate_missing(
         archive.record_matches(rows)
         dt = time.perf_counter() - t0
         print(f"[{label}] 完成 {len(rows)} 场，耗时 {dt:.1f}s ({len(rows)/max(0.1,dt):.2f} 场/秒)", flush=True)
+        if flag_path.is_file():
+            raise _HotRestartRequested(str(flag_path))
         return len(rows)
 
     chunk_size = max(int(getattr(bridge, "workers", 2)) * 16, 48)
@@ -294,6 +307,8 @@ def _evaluate_missing(
             f"冷却 {cooldown:.1f}s...",
             flush=True,
         )
+        if flag_path.is_file():
+            raise _HotRestartRequested(str(flag_path))
         time.sleep(cooldown)
     dt_all = time.perf_counter() - t_all
     print(f"[{label}] 分批全部完成 {total_recorded} 场，总耗时 {dt_all:.1f}s", flush=True)
@@ -789,6 +804,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
         run_name = args.run_name or f"{cfg.name}_{time.strftime('%Y%m%d_%H%M%S')}"
         run_dir = optimizer_root / "runs" / run_name
     run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / RESTART_FLAG_NAME).unlink(missing_ok=True)
     work_dir = run_dir / "tmp"
     work_dir.mkdir(parents=True, exist_ok=True)
     exports_dir = run_dir / "exports"
@@ -1093,6 +1109,11 @@ def run_optimization(args: argparse.Namespace) -> Path:
         print("\n[中断] 收到 Ctrl+C，正在保存断点与最新报告/战术导出...", flush=True)
         checkpointer.maybe_publish(force=True, status="已手动暂停 (可 --resume 续跑)")
         print(f"已安全保存！恢复命令:\n  --mode {cfg.name} --resume \"{run_dir}\"", flush=True)
+    except _HotRestartRequested:
+        (run_dir / RESTART_FLAG_NAME).unlink(missing_ok=True)
+        print("\n[热更新] 检测到 .restart_requested 标记，当前批次已安全落盘，正在保存最新报告并交由守护窗口重启加载新版...", flush=True)
+        checkpointer.maybe_publish(force=True, status="热更新重启中 (自动 --resume)")
+        raise
     except Exception as exc:
         print(f"\n[异常] 运行中断: {exc}，正在抢救保存当前报告...", flush=True)
         try:
@@ -1154,7 +1175,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    run_optimization(args)
+    try:
+        run_optimization(args)
+    except _HotRestartRequested:
+        return RESTART_EXIT_CODE
     return 0
 
 
