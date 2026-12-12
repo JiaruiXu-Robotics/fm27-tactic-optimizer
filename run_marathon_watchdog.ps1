@@ -28,23 +28,24 @@ Write-Host "=========================================================="
 
 while ($true) {
     $StartedAt = Get-Date
-    $ArgsList = @(
-        "-Mode", $Mode,
-        "-Workers", "$Workers",
-        "-Priority", $Priority,
-        "-CooldownSeconds", "$CooldownSeconds",
-        "-ReportIntervalMinutes", "$ReportIntervalMinutes"
-    )
-    if (Test-Path $DbPath) {
-        $ArgsList += @("-Resume", $RunDir)
-    } else {
-        $ArgsList += @("-RunName", $RunName)
+    $Params = @{
+        Mode = $Mode
+        Workers = $Workers
+        Priority = $Priority
+        CooldownSeconds = $CooldownSeconds
+        ReportIntervalMinutes = $ReportIntervalMinutes
     }
-    if ($PublishDocs) { $ArgsList += "-PublishDocs" }
-    if ($GitPush) { $ArgsList += "-GitPush" }
+    if (Test-Path $DbPath) {
+        $Params["Resume"] = $RunDir
+    } else {
+        $Params["RunName"] = $RunName
+    }
+    if ($PublishDocs) { $Params["PublishDocs"] = $true }
+    if ($GitPush) { $Params["GitPush"] = $true }
 
-    & $Runner @ArgsList
-    $Code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    & $Runner @Params
+    $Code = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 1 }
     $Elapsed = ((Get-Date) - $StartedAt).TotalSeconds
 
     if ($Code -eq 0) {
