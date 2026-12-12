@@ -609,6 +609,7 @@ def run_multi_round_refinement(
     eff_confirm_matches: int | None = None,
     eff_max_neighbors: int | None = None,
     cooldown_seconds: float = 0.0,
+    backfill_schedule: Sequence[dict[str, Any]] | None = None,
 ) -> int:
     """Run multi-round Coordinate Descent per niche with fresh paired CRN seeds each round."""
     screen_n = eff_screen_matches if eff_screen_matches is not None else cfg.refine_screen_matches
@@ -622,7 +623,8 @@ def run_multi_round_refinement(
     for spec in niches_to_refine:
         if budget_fn() or spec.key not in niches:
             break
-        cur_gid = niches[spec.key][0]
+        start_gid = niches[spec.key][0]
+        cur_gid = start_gid
         if cur_gid in refined_gids:
             continue
         refined_gids.add(cur_gid)
@@ -645,8 +647,19 @@ def run_multi_round_refinement(
                 )
                 if not neighbors:
                     break
-                rng.shuffle(neighbors)
-                neighbors = neighbors[:max_nbrs]
+                if focus == "pi" and len(neighbors) > max_nbrs:
+                    bundles = [n for n in neighbors if n[0].startswith("PIBundle:")]
+                    singles = [n for n in neighbors if not n[0].startswith("PIBundle:")]
+                    rng.shuffle(bundles)
+                    rng.shuffle(singles)
+                    bundle_quota = min(len(bundles), max(1, max_nbrs // 3))
+                    single_quota = max_nbrs - bundle_quota
+                    neighbors = bundles[:bundle_quota] + singles[:single_quota]
+                    if len(neighbors) < max_nbrs:
+                        neighbors.extend(bundles[bundle_quota : bundle_quota + (max_nbrs - len(neighbors))])
+                else:
+                    rng.shuffle(neighbors)
+                    neighbors = neighbors[:max_nbrs]
 
                 screen_base = screen_offset + cycle_idx * 50000 + rnd * 5000
                 confirm_base = confirm_offset + cycle_idx * 50000 + rnd * 5000
@@ -678,7 +691,7 @@ def run_multi_round_refinement(
                 for label, ngid in cand_map:
                     cand_rows = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in screen_seeds]
                     cmp = paired_comparison(base_rows, cand_rows)
-                    if cmp.delta_xpts > 0.02 and (cmp.t_stat_xpts >= 1.2 or cfg.name == "smoke"):
+                    if cmp.delta_xpts > 0.02 and (cmp.t_stat_xpts >= 1.1 or cfg.name == "smoke"):
                         winners.append((cmp.delta_xpts, label, ngid))
 
                 winners.sort(reverse=True)
@@ -698,25 +711,39 @@ def run_multi_round_refinement(
                     cooldown_seconds=cooldown_seconds,
                 )
                 confirm_seeds = {s["seed"] for s in sched_confirm}
+                all_seeds = screen_seeds | confirm_seeds
                 base_conf = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in confirm_seeds]
+                base_all = [r for r in archive.rows_for(cur_gid, "underdog") if r["seed"] in all_seeds]
                 best_conf_gid = cur_gid
-                best_conf_delta = 0.015
+                best_all_delta = 0.025
+                best_all_t = 0.0
+                best_conf_delta = 0.0
                 best_conf_t = 0.0
+                best_label = ""
                 for _, label, ngid in winners[:3]:
                     cand_conf = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in confirm_seeds]
+                    cand_all = [r for r in archive.rows_for(ngid, "underdog") if r["seed"] in all_seeds]
                     cmp_c = paired_comparison(base_conf, cand_conf)
-                    if cmp_c.delta_xpts > best_conf_delta and (cmp_c.t_stat_xpts >= 1.5 or cfg.name == "smoke"):
+                    cmp_all = paired_comparison(base_all, cand_all)
+                    passes_sig = (
+                        (cmp_all.t_stat_xpts >= 1.25 and cmp_c.delta_xpts > 0.0 and cmp_c.t_stat_xpts >= 0.5)
+                        or cfg.name == "smoke"
+                    )
+                    if cmp_all.delta_xpts > best_all_delta and passes_sig:
+                        best_all_delta = cmp_all.delta_xpts
+                        best_all_t = cmp_all.t_stat_xpts
                         best_conf_delta = cmp_c.delta_xpts
                         best_conf_t = cmp_c.t_stat_xpts
                         best_conf_gid = ngid
+                        best_label = label
 
                 if best_conf_gid != cur_gid:
                     cur_gid = best_conf_gid
                     refined_gids.add(cur_gid)
                     accepted_count += 1
                     print(
-                        f"[{stage_tag}-{spec.key} C{cycle_idx}R{rnd}] 接受改进 {cur_gid[:8]} "
-                        f"(+{best_conf_delta:.3f} xPts, t={best_conf_t:.2f})",
+                        f"[{stage_tag}-{spec.key} C{cycle_idx}R{rnd}] 接受改进 {cur_gid[:8]} ({best_label}) "
+                        f"(总计+{best_all_delta:.3f} xPts t={best_all_t:.2f} | 复测+{best_conf_delta:.3f} t={best_conf_t:.2f})",
                         flush=True,
                     )
                     checkpoint_fn()
@@ -728,6 +755,19 @@ def run_multi_round_refinement(
         _refine_stage("Refine", first_focus, cfg.refine_rounds, 200000, 300000)
         if cfg.pi_refine_rounds > 0 and not budget_fn():
             _refine_stage("RefinePI", "pi", cfg.pi_refine_rounds, 400000, 450000)
+
+        if cur_gid != start_gid and backfill_schedule and not budget_fn():
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                [cur_gid],
+                backfill_schedule,
+                work_dir,
+                f"Refine-{spec.key}-C{cycle_idx}-Backfill",
+                cooldown_seconds=cooldown_seconds,
+            )
+            checkpoint_fn()
 
     return accepted_count
 
@@ -948,6 +988,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                         eff_confirm_matches=eff_ref_confirm,
                         eff_max_neighbors=eff_ref_nbrs,
                         cooldown_seconds=cooldown_sec,
+                        backfill_schedule=sched_s2b,
                     )
 
                 # Incremental multi-tier snapshot for current champions so live report always shows all 3 tiers
@@ -1018,6 +1059,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                 eff_confirm_matches=eff_ref_confirm,
                 eff_max_neighbors=eff_ref_nbrs,
                 cooldown_seconds=cooldown_sec,
+                backfill_schedule=sched_s2b,
             )
 
         # ---------------- STAGE 3: MULTI-TIER VALIDATION & FINAL EXPORT ----------------

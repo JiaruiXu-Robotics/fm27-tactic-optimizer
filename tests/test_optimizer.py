@@ -16,6 +16,7 @@ from optimizer.archive import PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 from optimizer.complexity import compute_complexity_from_dicts
 from optimizer.engine_bridge import EngineBridge, is_steam_running
 from optimizer.genome import (
+    _PI_BUNDLE_SPECS,
     CatalogDomain,
     TacticGenome,
     build_initial_seeds,
@@ -880,6 +881,189 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             winner = arch.genomes[winner_gid]
             self.assertEqual(winner.mentality, 5)
             self.assertTrue(any(c["instructions"].get("6") == 19 for c in winner.ip_cells[1:]))
+            arch.close()
+
+    def test_compute_niches_tier_floor_capped_at_180(self) -> None:
+        seeds = build_initial_seeds(self.domain)
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS]
+        base_g = seeds[0]
+        new_g = seeds[1]
+        spike_g = seeds[2]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt_cap.db")
+            base_gid = arch.register_genome(base_g, "seed", 0)
+            new_gid = arch.register_genome(new_g, "evo_gen5", 5)
+            spike_gid = arch.register_genome(spike_g, "evo_gen6", 6)
+
+            def _make_rows(gid: str, count: int, gf: int, ga: int, xgf: float, xga: float) -> list[dict[str, object]]:
+                rows = []
+                for idx in range(count):
+                    opp = opps[idx % len(opps)]
+                    rows.append({
+                        "genome_id": gid,
+                        "tier": "underdog",
+                        "opponent_id": opp.opponent_id,
+                        "opponent_formation": opp.formation_group,
+                        "venue": "H" if idx % 2 == 0 else "A",
+                        "seed": 100000 + idx,
+                        "goals_for": gf,
+                        "goals_against": ga,
+                        "xg_for": xgf,
+                        "xg_against": xga,
+                        "shots_for": 11,
+                        "shots_against": 10,
+                        "possession_for": 0.49,
+                        "native_elapsed_s": 0.01,
+                    })
+                return rows
+
+            arch.record_matches(_make_rows(base_gid, 620, 1, 1, 1.1, 1.2))
+            arch.record_matches(_make_rows(new_gid, 240, 2, 0, 2.0, 0.8))
+            arch.record_matches(_make_rows(spike_gid, 24, 3, 0, 3.0, 0.2))
+
+            niches = arch.compute_niches(PRIMARY_UNDERDOG_NICHES)
+            self.assertEqual(niches["underdog_overall"][0], new_gid)
+            arch.close()
+
+    def test_pi_bundle_specs_and_neighbors_valid(self) -> None:
+        for name, phase, pos_filter, pairs in _PI_BUNDLE_SPECS:
+            self.assertTrue(name)
+            self.assertIn(phase, (0, 1))
+            if pos_filter is not None:
+                self.assertTrue(pos_filter.issubset(set(self.domain.outfield_positions)))
+            for gid, val in pairs:
+                self.assertIn(gid, self.domain.pi_groups)
+                self.assertEqual(self.domain.pi_groups[gid]["phase"], phase)
+                valid_ids = {int(o["id"]) for o in self.domain.pi_groups[gid]["options"]}
+                self.assertIn(val, valid_ids)
+
+        base0 = build_initial_seeds(self.domain)[0]
+        clean_ip = tuple({**c, "instructions": {k: 0 for k in c["instructions"]}} for c in base0.ip_cells)
+        clean_oop = tuple({**c, "instructions": {k: 0 for k in c["instructions"]}} for c in base0.oop_cells)
+        clean_g = validate_and_repair(TacticGenome(4, dict(base0.instructions), clean_ip, clean_oop), self.domain)
+
+        neighbors = generate_refinement_neighbors(clean_g, self.domain, focus="pi")
+        bundles = [item for item in neighbors if item[0].startswith("PIBundle:")]
+        singles = [item for item in neighbors if item[0].startswith("PI:")]
+        self.assertGreaterEqual(len(bundles), 10)
+        self.assertGreater(len(singles), 20)
+        for _, cand in neighbors:
+            self._assert_valid_genome(cand)
+
+    def test_refinement_combined_acceptance_and_backfill(self) -> None:
+        base0 = build_initial_seeds(self.domain)[0]
+        clean_ip = tuple({**c, "instructions": {k: 0 for k in c["instructions"]}} for c in base0.ip_cells)
+        clean_oop = tuple({**c, "instructions": {k: 0 for k in c["instructions"]}} for c in base0.oop_cells)
+        start_g = validate_and_repair(TacticGenome(4, dict(base0.instructions), clean_ip, clean_oop), self.domain)
+
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        class MockCalibratedBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                rows = []
+                for job in jobs:
+                    g = genomes_by_id[job["genome_id"]]
+                    seed = int(job["seed"])
+                    xg_a = 1.4
+                    xg_f = 1.2
+                    gf = 1
+                    ga = 1
+                    if g.mentality == 5:
+                        if seed < 300000:
+                            # Initial/screen/backfill: steady improvement (+0.50 on most matches)
+                            if seed % 5 != 0:
+                                xg_f = 1.85
+                                gf = 2
+                        else:
+                            # Independent confirm (seed >= 355000): net positive (~+0.05 xPts) with t ~ 0.94 (<1.5, >=0.5)
+                            if seed % 2 == 0:
+                                xg_f = 1.85
+                                gf = 2
+                            else:
+                                xg_f = 0.70
+                                gf = 0
+                    elif g.mentality == 3:
+                        # Decoy: spikes on screen (<300000), fails badly on confirm (>=300000)
+                        if seed < 300000:
+                            xg_f = 2.40
+                            gf = 3
+                        else:
+                            xg_f = 0.90
+                            gf = 1
+                    rows.append({
+                        "genome_id": job["genome_id"],
+                        "tier": job["tier"],
+                        "opponent_id": job["opponent_id"],
+                        "opponent_formation": opp_map[job["opponent_id"]].formation_group,
+                        "venue": job["venue"],
+                        "seed": seed,
+                        "goals_for": gf,
+                        "goals_against": ga,
+                        "xg_for": xg_f,
+                        "xg_against": xg_a,
+                        "shots_for": 12,
+                        "shots_against": 9,
+                        "possession_for": 0.50,
+                        "native_elapsed_s": 0.01,
+                    })
+                return rows
+
+        cfg = ModeConfig(
+            name="test_calibrated",
+            stage1_matches=24,
+            stage2_matches=96,
+            stage2b_matches=200,
+            evolve_gens=1,
+            gen_offspring=4,
+            refine_niches=1,
+            refine_rounds=1,
+            refine_max_neighbors=300,
+            refine_screen_matches=24,
+            refine_confirm_matches=72,
+            final_per_tier=12,
+            default_max_hours=0.0,
+            default_max_matches=0,
+            marathon_cycle_gens=1,
+            random_immigrants_per_gen=0,
+            default_report_interval_min=0.0,
+            pi_refine_rounds=0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "opt_cal.db")
+            gid = arch.register_genome(start_g, "seed", 0)
+            bridge = MockCalibratedBridge(self.domain)
+            sched_500 = build_schedule(opps, "underdog", 500, base_seed=100000)
+            backfill_sched = build_schedule(opps, "underdog", 200, base_seed=100000)
+            arch.record_matches(
+                bridge.evaluate_jobs([{"genome_id": gid, **s} for s in sched_500], arch.genomes, opp_map, Path(tmp))
+            )
+
+            accepted = run_multi_round_refinement(
+                bridge=bridge,
+                archive=arch,
+                opponents=opps,
+                opponents_by_id=opp_map,
+                niches_to_refine=[PRIMARY_UNDERDOG_NICHES[0]],
+                cfg=cfg,
+                work_dir=Path(tmp),
+                rng=random.Random(11),
+                cycle_idx=1,
+                budget_fn=lambda: False,
+                checkpoint_fn=lambda: None,
+                stage1_min_matches=24,
+                backfill_schedule=backfill_sched,
+            )
+            self.assertEqual(accepted, 1)
+            niches = arch.compute_niches(PRIMARY_UNDERDOG_NICHES)
+            winner_gid = niches["underdog_overall"][0]
+            self.assertEqual(arch.genomes[winner_gid].mentality, 5)
+            self.assertGreaterEqual(len(arch.rows_for(winner_gid, "underdog")), 200)
             arch.close()
 
 

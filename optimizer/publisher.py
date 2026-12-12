@@ -11,7 +11,7 @@ import sys
 import time
 from typing import Any, Sequence
 
-from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
+import optimizer.archive as archive_mod
 from optimizer.genome import CatalogDomain
 import optimizer.report as report_mod
 
@@ -96,7 +96,7 @@ def _match_exported_fmf(run_exports_dir: Path, gid: str) -> Path | None:
     return candidates[0] if candidates else None
 
 
-def _build_live_summary(archive: OptimizerArchive, total_matches: int, total_genomes: int) -> dict[str, Any]:
+def _build_live_summary(archive: archive_mod.OptimizerArchive, total_matches: int, total_genomes: int) -> dict[str, Any]:
     saved = archive.get_meta("run_summary")
     elapsed = round(float(archive.get_meta("elapsed_seconds", 0.0)), 2)
     cycle = int(archive.get_meta("last_cycle", 0))
@@ -150,9 +150,9 @@ def publish_run_to_docs(
         raise FileNotFoundError(f"FM27 catalog.json not found: {catalog_path}")
 
     domain = CatalogDomain.from_file(catalog_path)
-    archive = OptimizerArchive(db_path, read_only=True)
+    archive = archive_mod.OptimizerArchive(db_path, read_only=True)
     try:
-        all_niches = PRIMARY_UNDERDOG_NICHES + MULTI_TIER_NICHES
+        all_niches = archive_mod.PRIMARY_UNDERDOG_NICHES + archive_mod.MULTI_TIER_NICHES
         niches = archive.compute_niches(all_niches, min_matches_override=min_matches_override)
         total_matches = archive.total_matches()
         total_genomes = len(archive.genomes)
@@ -280,13 +280,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    global report_mod
+    global archive_mod, report_mod
     args = parse_args(argv)
     _disable_console_quick_edit()
     interval_sec = max(0.0, float(args.watch_minutes) * 60.0)
     try:
         while True:
             if interval_sec > 0.0:
+                archive_mod = importlib.reload(archive_mod)
                 report_mod = importlib.reload(report_mod)
             res = publish_run_to_docs(
                 args.run_dir,

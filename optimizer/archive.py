@@ -339,10 +339,12 @@ class OptimizerArchive:
                         best_gid = gid
                         best_stats = aggregate_matches(self.rows_for(gid))
             else:
-                # For underdog niches, restrict to top sample tier when high-sample candidates exist
+                # For underdog niches, restrict to top sample tier when high-sample candidates exist,
+                # but cap the dynamic floor at 180 so veteran refinement baselines (400-1000+ matches)
+                # never lock out fresh 240-match S2b evolution champions or backfilled refinement winners.
                 tier_floor = req_matches
                 if spec.tier == "underdog" and max_underdog_matches >= 24:
-                    tier_floor = max(req_matches, int(max_underdog_matches * 0.45))
+                    tier_floor = max(req_matches, min(180, int(max_underdog_matches * 0.45)))
 
                 for gid, g in self.genomes.items():
                     if not spec.eligible(g):

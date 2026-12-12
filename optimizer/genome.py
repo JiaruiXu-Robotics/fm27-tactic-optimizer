@@ -1068,6 +1068,52 @@ def crossover(a: TacticGenome, b: TacticGenome, domain: CatalogDomain, rng: rand
     return validate_and_repair(TacticGenome(mentality=mentality, instructions=inst, ip_cells=tuple(ip_cells), oop_cells=tuple(oop_cells)), domain, rng)
 
 
+_PI_UNIT_DEFENDERS = frozenset({"DL", "DR", "DCL", "DC", "DCR", "WBL", "WBR", "DML", "DMC", "DMR"})
+_PI_UNIT_FULLBACKS = frozenset({"DL", "DR", "WBL", "WBR"})
+_PI_UNIT_MIDFIELD = frozenset({"DML", "DMC", "DMR", "MCL", "MC", "MCR"})
+_PI_UNIT_WIDE_ATT = frozenset({"ML", "MR", "AML", "AMR"})
+_PI_UNIT_WIDE_ALL = _PI_UNIT_WIDE_ATT | _PI_UNIT_FULLBACKS
+_PI_UNIT_ATTACKERS = frozenset({"ML", "MR", "AML", "AMR", "AMCL", "AMC", "AMCR", "STL", "ST", "STR"})
+_PI_UNIT_STRIKERS = frozenset({"STL", "ST", "STR"})
+
+# Coordinated team/unit PI bundles: (bundle_name, phase, position_filter_or_None, ((pi_group_id, pi_opt_id), ...))
+_PI_BUNDLE_SPECS: tuple[tuple[str, int, frozenset[str] | None, tuple[tuple[int, int], ...]], ...] = (
+    # Phase 1 (OOP): pressing, tackling, marking
+    ("oop_all_tackle_harder", 1, None, ((13, 31),)),
+    ("oop_all_tackle_clear", 1, None, ((13, 0),)),
+    ("oop_all_press_more", 1, None, ((11, 29),)),
+    ("oop_all_press_less", 1, None, ((11, 30),)),
+    ("oop_all_mark_tighter", 1, None, ((12, 33),)),
+    ("oop_all_tackle_and_press", 1, None, ((13, 31), (11, 29))),
+    ("oop_all_tackle_and_mark", 1, None, ((13, 31), (12, 33))),
+    ("oop_def_tackle_harder", 1, _PI_UNIT_DEFENDERS, ((13, 31),)),
+    ("oop_def_mark_tighter", 1, _PI_UNIT_DEFENDERS, ((12, 33),)),
+    ("oop_att_press_more_tackle", 1, _PI_UNIT_ATTACKERS, ((11, 29), (13, 31))),
+    ("oop_all_reset_clean", 1, None, ((11, 0), (12, 0), (13, 0))),
+    # Phase 0 (IP): shooting, width, passing risk/directness, crossing, box runs
+    ("ip_all_shoot_less", 0, None, ((6, 19),)),
+    ("ip_all_shoot_more", 0, None, ((6, 18),)),
+    ("ip_all_shoot_default", 0, None, ((6, 0),)),
+    ("ip_mid_shoot_less_risk_more", 0, _PI_UNIT_MIDFIELD, ((6, 19), (8, 3))),
+    ("ip_mid_hold_and_direct", 0, _PI_UNIT_MIDFIELD, ((3, 23), (7, 2))),
+    ("ip_mid_get_further_forward", 0, _PI_UNIT_MIDFIELD, ((3, 22),)),
+    ("ip_mid_take_fewer_risks", 0, _PI_UNIT_MIDFIELD, ((8, 4), (6, 19))),
+    ("ip_mid_arrive_late_box", 0, _PI_UNIT_MIDFIELD, ((16, 42), (6, 19))),
+    ("ip_wide_stay_wider_byline", 0, _PI_UNIT_WIDE_ATT, ((0, 25), (10, 8))),
+    ("ip_wide_cut_inside_shoot_less", 0, _PI_UNIT_WIDE_ATT, ((1, 16), (6, 19))),
+    ("ip_wide_sit_narrower_roam", 0, _PI_UNIT_WIDE_ATT, ((0, 26), (4, 24))),
+    ("ip_wide_dribble_more_risk", 0, _PI_UNIT_WIDE_ATT, ((2, 13), (8, 3))),
+    ("ip_wide_cross_far_post", 0, _PI_UNIT_WIDE_ALL, ((9, 10), (10, 8))),
+    ("ip_wide_cross_early_near", 0, _PI_UNIT_WIDE_ALL, ((9, 9), (10, 7))),
+    ("ip_fb_stay_wider_byline", 0, _PI_UNIT_FULLBACKS, ((0, 25), (10, 8), (6, 19))),
+    ("ip_fb_dribble_less_direct", 0, _PI_UNIT_FULLBACKS, ((2, 14), (7, 2), (6, 19))),
+    ("ip_st_move_into_channels", 0, _PI_UNIT_STRIKERS, ((0, 27),)),
+    ("ip_st_hold_up_ball", 0, _PI_UNIT_STRIKERS, ((5, 17),)),
+    ("ip_att_direct_and_risk", 0, _PI_UNIT_ATTACKERS, ((7, 2), (8, 3))),
+    ("ip_att_short_and_shoot_less", 0, _PI_UNIT_ATTACKERS, ((7, 1), (6, 19))),
+)
+
+
 def generate_refinement_neighbors(
     genome: TacticGenome,
     domain: CatalogDomain,
@@ -1138,7 +1184,31 @@ def generate_refinement_neighbors(
                     _maybe_add(f"Role:p{phase}:{pos}->{role}", TacticGenome(genome.mentality, dict(genome.instructions), ip_next, oop_next))
 
     if focus in ("all", "pi"):
-        # 4. All 16 general PI toggles across all 10 outfield slots (symmetrically paired)
+        # 4a. Coordinated multi-slot unit/team PI bundles for stronger paired effect sizes
+        for bundle_name, phase, pos_filter, pi_pairs in _PI_BUNDLE_SPECS:
+            cells = copy.deepcopy(list(genome.ip_cells if phase == 0 else genome.oop_cells))
+            changed = 0
+            for slot in range(1, 11):
+                pos = cells[slot]["position"]
+                if pos_filter is not None and pos not in pos_filter:
+                    continue
+                role = cells[slot]["role"]
+                for gid, val in pi_pairs:
+                    if gid not in domain.pi_groups or domain.pi_groups[gid]["phase"] != phase:
+                        continue
+                    if val in domain.allowed_pi_options(phase, pos, role, gid):
+                        if cells[slot]["instructions"].get(str(gid), 0) != val:
+                            cells[slot]["instructions"][str(gid)] = val
+                            changed += 1
+            if changed > 0:
+                ip_next = tuple(cells) if phase == 0 else genome.ip_cells
+                oop_next = tuple(cells) if phase == 1 else genome.oop_cells
+                _maybe_add(
+                    f"PIBundle:p{phase}:{bundle_name}",
+                    TacticGenome(genome.mentality, dict(genome.instructions), ip_next, oop_next),
+                )
+
+        # 4b. All 16 general PI toggles across all 10 outfield slots (symmetrically paired)
         for phase in (0, 1):
             cells = list(genome.ip_cells if phase == 0 else genome.oop_cells)
             visited_slots = set()
