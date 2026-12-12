@@ -22,6 +22,12 @@ MENTALITY_LABELS: dict[int, str] = {
     7: "全力进攻 (Very Attacking)",
 }
 
+TI_PHASE_GROUPS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("有球阶段", (1, 4, 21, 20, 18, 19, 26, 27, 5, 6, 24, 30, 28, 31, 7)),
+    ("攻防转换", (3, 11, 16, 17, 29, 32)),
+    ("无球阶段", (8, 9, 15, 10, 25, 12, 22, 23)),
+)
+
 
 def _ti_summary_lines(genome: TacticGenome, domain: CatalogDomain) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = []
@@ -33,6 +39,36 @@ def _ti_summary_lines(genome: TacticGenome, domain: CatalogDomain) -> list[tuple
         if val != default_id:
             lines.append((group["label"], opt_label))
     return lines
+
+
+def _ti_grouped_full_lines(
+    genome: TacticGenome,
+    domain: CatalogDomain,
+) -> list[tuple[str, list[tuple[str, str, bool]]]]:
+    """Return all catalog team instructions grouped by tactical phase with non-default flags."""
+    grouped: list[tuple[str, list[tuple[str, str, bool]]]] = []
+    seen_gids: set[int] = set()
+
+    def _entry(gid: int) -> tuple[str, str, bool]:
+        group = domain.ti_groups[gid]
+        val = genome.instructions.get(str(gid))
+        opt_label = next((o["label"] for o in group["options"] if int(o["id"]) == val), str(val))
+        is_custom = val != domain.ti_defaults[str(gid)]
+        return (group["label"], opt_label, is_custom)
+
+    for phase_title, gids in TI_PHASE_GROUPS:
+        items: list[tuple[str, str, bool]] = []
+        for gid in gids:
+            if gid in domain.ti_groups:
+                seen_gids.add(gid)
+                items.append(_entry(gid))
+        if items:
+            grouped.append((phase_title, items))
+
+    leftovers = [_entry(gid) for gid in sorted(domain.ti_groups) if gid not in seen_gids]
+    if leftovers:
+        grouped.append(("其他", leftovers))
+    return grouped
 
 
 def _cell_pi_labels(cell: Mapping[str, Any], domain: CatalogDomain) -> str:
@@ -292,6 +328,25 @@ def generate_reports(
         comp = g.complexity()
         ti_items = _ti_summary_lines(g, domain)
         ti_html = " · ".join(f"<span><b>{esc(k)}</b>: {esc(v)}</span>" for k, v in ti_items) if ti_items else "全部标准"
+        ti_grouped = _ti_grouped_full_lines(g, domain)
+        total_ti = sum(len(items) for _, items in ti_grouped)
+        phase_blocks = []
+        for phase_title, items in ti_grouped:
+            li_html = "".join(
+                f"<li class='{'ti-active' if is_custom else 'ti-default'}'>"
+                f"<b>{esc(lbl)}</b><span>{esc(opt_lbl if is_custom else opt_lbl + ' (默认)')}</span></li>"
+                for lbl, opt_lbl, is_custom in items
+            )
+            phase_blocks.append(
+                f"<div class='ti-group'><div class='ti-group-title'>{esc(phase_title)}（{len(items)}项）</div>"
+                f"<ul class='ti-list'>{li_html}</ul></div>"
+            )
+        ti_details_html = (
+            f"<details class='ti-details'>"
+            f"<summary>展开全部 {total_ti} 项球队指令（按有球 / 转换 / 无球分组）</summary>"
+            f"<div class='ti-groups'>{''.join(phase_blocks)}</div>"
+            f"</details>"
+        )
         slot_trs = []
         for slot, (ip, oop) in enumerate(zip(g.ip_cells, g.oop_cells)):
             ip_lbl = domain.roles.get(ip["role"], {}).get("label", ip["role"])
@@ -317,7 +372,8 @@ def generate_reports(
             f"<p><b>心态:</b> {esc(MENTALITY_LABELS.get(g.mentality, str(g.mentality)))} | "
             f"<b>复杂度:</b> 球队 {comp.team_raw}/49 · 综合 {comp.total_score_0_100}/100 | "
             f"<b>无球换位:</b> {g.phase_shift_count} 人 | <b>文件:</b> {file_html}</p>"
-            f"<p><b>球队指令:</b> {ti_html}</p>"
+            f"<p><b>已勾选球队指令 ({len(ti_items)}/{total_ti} 项，其余保持默认):</b> {ti_html}</p>"
+            f"{ti_details_html}"
             f"<div class='table-wrap'><table><thead><tr><th>#</th><th>有球位置</th><th>有球角色</th><th>有球个人指令</th><th>无球位置</th><th>无球角色</th><th>无球个人指令</th></tr></thead>"
             f"<tbody>{''.join(slot_trs)}</tbody></table></div></div>"
         )
@@ -381,6 +437,18 @@ code{{background:#0b1220;padding:2px 6px;border-radius:4px;color:#38bdf8;font-si
 .dl-btn:hover{{background:#0369a1}}
 .repo-link{{color:#38bdf8;text-decoration:none;font-weight:600;margin-left:8px}}
 .repo-link:hover{{text-decoration:underline}}
+.ti-details{{margin:8px 0 14px;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:8px 12px}}
+.ti-details summary{{cursor:pointer;color:#38bdf8;font-size:13px;font-weight:600;user-select:none}}
+.ti-details summary:hover{{color:#7dd3fc}}
+.ti-groups{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:10px}}
+.ti-group{{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:10px 12px}}
+.ti-group-title{{color:#93c5fd;font-size:13px;font-weight:700;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #334155}}
+.ti-list{{list-style:none;margin:0;padding:0;font-size:12px}}
+.ti-list li{{padding:3px 0;display:flex;justify-content:space-between;gap:8px;border-bottom:1px dashed rgba(51,65,85,0.6)}}
+.ti-list li:last-child{{border-bottom:none}}
+.ti-active b{{color:#f8fafc}}
+.ti-active span{{color:#38bdf8;font-weight:600}}
+.ti-default b,.ti-default span{{color:#64748b}}
 .muted,small{{color:#94a3b8}}
 </style>
 </head>

@@ -888,6 +888,11 @@ class TestPublicReportAndPublisher(unittest.TestCase):
             self.assertNotIn("30 秒看懂指标", html_txt)
             self.assertNotIn("均势场均得分", html_txt)
             self.assertNotIn("强队场均得分", html_txt)
+            self.assertIn("class='ti-details'", html_txt)
+            self.assertIn("展开全部 29 项球队指令（按有球 / 转换 / 无球分组）", html_txt)
+            self.assertIn("有球阶段", html_txt)
+            self.assertIn("攻防转换", html_txt)
+            self.assertIn("无球阶段", html_txt)
             for content in (html_txt, md_txt):
                 self.assertNotIn(str(run_dir), content)
                 self.assertNotIn(str(docs_dir), content)
