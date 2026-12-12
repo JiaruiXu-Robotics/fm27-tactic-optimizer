@@ -103,7 +103,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         stage2b_matches=240,
         evolve_gens=40,
         gen_offspring=16,
-        refine_niches=5,
+        refine_niches=4,
         refine_rounds=3,
         refine_max_neighbors=48,
         refine_screen_matches=24,
@@ -123,7 +123,7 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         stage2b_matches=240,
         evolve_gens=0,
         gen_offspring=16,
-        refine_niches=5,
+        refine_niches=4,
         refine_rounds=3,
         refine_max_neighbors=48,
         refine_screen_matches=24,
@@ -726,7 +726,7 @@ def run_multi_round_refinement(
         refined_gids.add(cur_gid)
 
         preserve_b4 = spec.key == "underdog_back4_practical"
-        max_tc = 22 if spec.key == "underdog_low_complexity" else None
+        max_tc = None
 
         def _refine_stage(stage_tag: str, focus: str, rounds: int, screen_offset: int, confirm_offset: int) -> None:
             nonlocal cur_gid, accepted_count

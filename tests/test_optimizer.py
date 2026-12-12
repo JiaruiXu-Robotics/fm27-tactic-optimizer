@@ -1495,6 +1495,20 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             finally:
                 arch_after.close()
 
+    def test_primary_underdog_niches_exclude_low_complexity(self) -> None:
+        keys = [spec.key for spec in PRIMARY_UNDERDOG_NICHES]
+        self.assertEqual(len(PRIMARY_UNDERDOG_NICHES), 4)
+        self.assertNotIn("underdog_low_complexity", keys)
+        self.assertEqual(
+            keys,
+            [
+                "underdog_overall",
+                "underdog_back4_practical",
+                "underdog_solid_defense",
+                "underdog_high_scoring",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

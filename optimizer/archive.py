@@ -29,10 +29,6 @@ def _is_back4_practical(g: TacticGenome) -> bool:
     return g.oop_defenders_count == 4 and g.phase_shift_count <= 4
 
 
-def _is_low_complexity(g: TacticGenome) -> bool:
-    return g.complexity().team_raw <= 22
-
-
 def _solid_defense_score(stats: TacticStats) -> float:
     return screening_score(stats) - 0.35 * stats.xga_pg
 
@@ -56,14 +52,6 @@ PRIMARY_UNDERDOG_NICHES: tuple[NicheSpec, ...] = (
         description="无球四后卫且换位<=4人，不挑双位置球员，适合多数常规班底",
         tier="underdog",
         eligible=_is_back4_practical,
-        objective=screening_score,
-    ),
-    NicheSpec(
-        key="underdog_low_complexity",
-        title="低复杂度快上手越级冠军",
-        description="球队指令复杂度<=22，低CA球队与低水平教练也能快速吃满战术理解度",
-        tier="underdog",
-        eligible=_is_low_complexity,
         objective=screening_score,
     ),
     NicheSpec(
