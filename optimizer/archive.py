@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import importlib
 import json
 from pathlib import Path
 import sqlite3
@@ -9,7 +10,17 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 from optimizer.genome import TacticGenome
-from optimizer.scoring import TacticStats, aggregate_by_formation, aggregate_matches, screening_score
+import optimizer.scoring as _scoring_mod
+if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
+    _scoring_mod = importlib.reload(_scoring_mod)
+from optimizer.scoring import (
+    UNDERDOG_XGA_CAL_FACTOR,
+    UNDERDOG_XGF_CAL_FACTOR,
+    TacticStats,
+    aggregate_by_formation,
+    aggregate_matches,
+    screening_score,
+)
 
 
 @dataclass(frozen=True)
@@ -30,11 +41,13 @@ def _is_back4_practical(g: TacticGenome) -> bool:
 
 
 def _solid_defense_score(stats: TacticStats) -> float:
-    return screening_score(stats) - 0.35 * stats.xga_pg
+    eff_ga = 0.60 * stats.ga_pg + 0.40 * stats.xga_pg * UNDERDOG_XGA_CAL_FACTOR
+    return screening_score(stats) - 0.35 * eff_ga
 
 
 def _high_scoring_score(stats: TacticStats) -> float:
-    return screening_score(stats) + 0.30 * stats.xgf_pg
+    eff_gf = 0.60 * stats.gf_pg + 0.40 * stats.xgf_pg * UNDERDOG_XGF_CAL_FACTOR
+    return screening_score(stats) + 0.30 * eff_gf
 
 
 PRIMARY_UNDERDOG_NICHES: tuple[NicheSpec, ...] = (

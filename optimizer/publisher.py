@@ -15,6 +15,7 @@ import optimizer.archive as archive_mod
 import optimizer.genome as genome_mod
 from optimizer.genome import CatalogDomain
 import optimizer.report as report_mod
+import optimizer.scoring as scoring_mod
 
 
 DEFAULT_OPTIMIZER_ROOT = Path(__file__).resolve().parents[1]
@@ -281,13 +282,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    global archive_mod, genome_mod, report_mod
+    global archive_mod, genome_mod, report_mod, scoring_mod
     args = parse_args(argv)
     _disable_console_quick_edit()
     interval_sec = max(0.0, float(args.watch_minutes) * 60.0)
     try:
         while True:
             if interval_sec > 0.0:
+                scoring_mod = importlib.reload(scoring_mod)
                 genome_mod = importlib.reload(genome_mod)
                 archive_mod = importlib.reload(archive_mod)
                 report_mod = importlib.reload(report_mod)

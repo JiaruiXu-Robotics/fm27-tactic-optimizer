@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+import optimizer.scoring as _scoring_mod
+if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
+    _scoring_mod = importlib.reload(_scoring_mod)
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 import optimizer.genome as _genome_mod
 if not hasattr(_genome_mod, "compute_formation_coverage_stats"):
@@ -195,6 +198,12 @@ def generate_reports(
             f"- **累计耗时**: {elapsed_val:.1f} 秒 ({hrs:.2f} 小时) | **原生引擎吞吐**: {rate:.2f} 场/秒 ({rate*3600:.0f} 场/小时)"
         )
     md_lines.append("")
+    md_lines.append("> **综合分怎么算？（方案 A · 科学全能评分）**")
+    md_lines.append("> - **1. 挤干 `xG`（预期进球）水分**：按 6.8 万+ 场弱队实测转化率，将弱队 `xGF`（我方预期进球）按 `×0.89`、`xGA`（我方预期失球）按 `×1.13` 折算，算出更真实的校准版 `xPts`（预期场均得分），剔除“门户大开互捅”虚高阵。")
+    md_lines.append("> - **2. 场次越多越看真拿分**：24 场初筛偏重校准版 `xPts`（预期场均得分，占 75%），踢满 240 场定榜后平滑过渡为 **60% `PPG`（实际场均拿分）＋ 40% 校准版 `xPts`（预期场均得分）** ＋ 实际 `GD`（场均净胜球）微调。")
+    md_lines.append("> - **3. 大样本保底保护**：扣减 `0.5 × SE`（统计波动误差），踢的场次越多越稳，防止小样本靠运气冲榜。")
+    md_lines.append("> - **4. 反偏科短板分**：把打 12 种 AI 阵型里最差 2 项的平均表现计入 **12%** 权重，筛出打主流阵型不掉链子的万金油神阵。")
+    md_lines.append("")
     md_lines.append("## 一、多情境冠军矩阵（重点：低 CA 越级以弱胜强）")
     md_lines.append("")
     has_even = any(r["e"].matches > 0 for r in champ_rows)
@@ -203,13 +212,14 @@ def generate_reports(
     md_headers = [
         "情境定位",
         "阵型变化 (有球→无球)",
+        "综合分",
         "弱队场均得分",
         "折合38轮",
         "预期场均得分",
         "胜率",
         "场均进/失球 (预期)",
     ]
-    md_aligns = ["---", "---", "---:", "---:", "---:", "---:", "---:"]
+    md_aligns = ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:"]
     if has_even:
         md_headers.append("均势场均得分")
         md_aligns.append("---:")
@@ -220,6 +230,7 @@ def generate_reports(
     md_aligns.extend(["---:", "---:", "---"])
     md_lines.append("| " + " | ".join(md_headers) + " |")
     md_lines.append("|" + "|".join(md_aligns) + "|")
+    tier_notes = {"even": "均势综合", "favourite": "强队综合", "combined": "三档综合"}
     for row in champ_rows:
         u: TacticStats = row["u"]
         e: TacticStats = row["e"]
@@ -227,9 +238,15 @@ def generate_reports(
         g: TacticGenome = row["genome"]
         exp_name = row["export_path"].name if row["export_path"] else "-"
         exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
+        if row["spec"].tier == "underdog":
+            w_note = f", 短板:{u.worst_form_label} {u.worst_form_score:.2f}" if u.worst_form_label else ""
+            score_cell = f"**{u.composite_score:.3f}** (校准预期 {u.cal_xpts:.2f}{w_note})"
+        else:
+            score_cell = f"**{row['score']:.3f}** ({tier_notes.get(row['spec'].tier, '综合')})"
         cells = [
             f"**{row['spec'].title}**",
             f"`{g.shape_label}`",
+            score_cell,
             f"{u.ppg:.2f} 分 (±{u.ppg_ci95:.2f}, {u.matches}场)",
             f"≈{round(u.ppg * 38)}分",
             f"{u.xpts:.2f} 分",
@@ -247,12 +264,12 @@ def generate_reports(
     if best_vs_form:
         md_lines.append("## 二、AI 常见阵型对位克制表（弱队越级环境）")
         md_lines.append("")
-        md_lines.append("| 对手阵型 | 最佳应对冠军阵型 | 冠军 ID | 弱队场均得分 | 预期场均得分 | 场均预期净胜球 | 实测场次 |")
-        md_lines.append("|---|---|---|---:|---:|---:|---:|")
+        md_lines.append("| 对手阵型 | 最佳应对冠军阵型 | 冠军 ID | 综合分 | 弱队场均得分 | 预期场均得分 | 场均预期净胜球 | 实测场次 |")
+        md_lines.append("|---|---|---|---:|---:|---:|---:|---:|")
         for form, (gid, st) in best_vs_form.items():
             g = archive.genomes[gid]
             md_lines.append(
-                f"| `{form}` | `{g.shape_label}` | `{gid[:8]}` | {st.ppg:.2f} 分 | {st.xpts:.2f} 分 | {st.xgd_pg:+.2f} | {st.matches} 场 |"
+                f"| `{form}` | `{g.shape_label}` | `{gid[:8]}` | **{screening_score(st):.3f}** | {st.ppg:.2f} 分 | {st.xpts:.2f} 分 | {st.xgd_pg:+.2f} | {st.matches} 场 |"
             )
         md_lines.append("")
 
@@ -279,6 +296,8 @@ def generate_reports(
         md_lines.append(
             f"- **复杂度与换位**: 球队复杂度 `{comp.team_raw}/49` · 综合复杂度 `{comp.total_score_0_100}/100` · 无球换位 `{g.phase_shift_count}` 人 · 无球后卫线 `{g.oop_defenders_count}` 人"
         )
+        u_worst_md = f" · 最差对位 {u.worst_form_label} ({u.worst_form_score:.2f})" if u.worst_form_label else ""
+        md_lines.append(f"- **综合分 (方案A)**: **{u.composite_score:.3f}** (校准预期 {u.cal_xpts:.2f} 分{u_worst_md})")
         tier_parts = [
             f"弱队越级 场均 **{u.ppg:.2f} 分** (折合38轮≈{round(u.ppg * 38)}分, 预期 {u.xpts:.2f} 分, {u.matches}场)"
         ]
@@ -317,24 +336,26 @@ def generate_reports(
         f"**累计独立双阶段**: {cov['unique_dual_pairs']} 种"
     )
     md_lines.append("")
-    md_lines.append("| 阵型流派 | 已测方案 / 独立阵型 | 当前该流派榜首 | 弱队场均得分 (样本) | 预期场均得分 | 换位人数 |")
-    md_lines.append("|---|---:|---|---:|---:|---:|")
+    md_lines.append("| 阵型流派 | 已测方案 / 独立阵型 | 当前该流派榜首 | 综合分 | 弱队场均得分 (样本) | 预期场均得分 | 换位人数 |")
+    md_lines.append("|---|---:|---|---:|---:|---:|---:|")
     for fr in family_rows:
         fam = fr["fam"]
         best_entry = fr["best"]
         if best_entry is not None:
             bgid, bg, bst = best_entry
             lead_cell = f"`{bg.shape_label}` (`{bgid[:8]}`)"
+            comp_cell = f"**{screening_score(bst):.3f}**"
             ppg_cell = f"{bst.ppg:.2f} 分 ({bst.matches}场)"
             xpts_cell = f"{bst.xpts:.2f} 分"
             shift_cell = f"{bg.phase_shift_count} 人"
         else:
             lead_cell = "待遍历"
+            comp_cell = "-"
             ppg_cell = "-"
             xpts_cell = "-"
             shift_cell = "-"
         md_lines.append(
-            f"| **{fam.title}** | {fr['tested_count']} 套 / {fr['unique_shapes']} 种 | {lead_cell} | {ppg_cell} | {xpts_cell} | {shift_cell} |"
+            f"| **{fam.title}** | {fr['tested_count']} 套 / {fr['unique_shapes']} 种 | {lead_cell} | {comp_cell} | {ppg_cell} | {xpts_cell} | {shift_cell} |"
         )
     md_lines.append("")
 
@@ -365,9 +386,15 @@ def generate_reports(
             exp_td = "<span class='muted'>待同步</span>" if public_mode else "-"
         even_td = f"<td>{f'{e.ppg:.2f} 分 ({e.matches}场)' if e.matches else '待补测'}</td>" if has_even else ""
         fav_td = f"<td>{f'{f.ppg:.2f} 分 ({f.matches}场)' if f.matches else '待补测'}</td>" if has_fav else ""
+        if row["spec"].tier == "underdog":
+            w_html = f" · 短板 {esc(u.worst_form_label)} {u.worst_form_score:.2f}" if u.worst_form_label else ""
+            comp_td = f"<td><b>{u.composite_score:.3f}</b><br><small>校准预期 {u.cal_xpts:.2f}{w_html}</small></td>"
+        else:
+            comp_td = f"<td><b>{row['score']:.3f}</b><br><small>{esc(tier_notes.get(row['spec'].tier, '综合'))}</small></td>"
         html_rows.append(
             f"<tr><td><b>{esc(row['spec'].title)}</b><br><small>{esc(row['spec'].description)}</small></td>"
             f"<td><code>{esc(g.shape_label)}</code></td>"
+            f"{comp_td}"
             f"<td><b>{u.ppg:.2f} 分/场</b> (±{u.ppg_ci95:.2f})<br><small>实测 {u.matches} 场 · 折合38轮≈{round(u.ppg * 38)}分 · 预期 {u.xpts:.2f} 分</small></td>"
             f"<td>{u.win_rate*100:.1f}%</td>"
             f"<td>{u.gf_pg:.2f} / {u.ga_pg:.2f}<br><small>预期进/失球 {u.xgf_pg:.2f} / {u.xga_pg:.2f}</small></td>"
@@ -381,7 +408,8 @@ def generate_reports(
         g = archive.genomes[gid]
         opp_rows.append(
             f"<tr><td><code>{esc(form)}</code></td><td><code>{esc(g.shape_label)}</code></td>"
-            f"<td><code>{esc(gid[:8])}</code></td><td><b>{st.ppg:.2f} 分</b></td><td>{st.xpts:.2f} 分</td>"
+            f"<td><code>{esc(gid[:8])}</code></td><td><b>{screening_score(st):.3f}</b></td>"
+            f"<td><b>{st.ppg:.2f} 分</b></td><td>{st.xpts:.2f} 分</td>"
             f"<td>{st.xgd_pg:+.2f}</td><td>{st.matches} 场</td></tr>"
         )
 
@@ -389,6 +417,7 @@ def generate_reports(
     for idx, gid in enumerate(unique_gids, 1):
         g = archive.genomes[gid]
         comp = g.complexity()
+        u = archive.stats_for(gid, "underdog")
         matching_titles = [r["spec"].title for r in champ_rows if r["gid"] == gid]
         if len(matching_titles) == 1:
             heading_title = f"冠军 #{idx} · {esc(matching_titles[0])}"
@@ -442,10 +471,12 @@ def generate_reports(
                 file_html = f"<code>{esc(str(exp_path))}</code>"
         else:
             file_html = "待同步" if public_mode else "-"
+        u_worst_html = f" · 最差对位 {esc(u.worst_form_label)} {u.worst_form_score:.2f}" if u.worst_form_label else ""
         detail_blocks.append(
             f"<div class='card'><h3>{heading_title}：<code>{esc(g.shape_label)}</code> <span class='gid-tag'>({esc(gid[:8])})</span></h3>"
             f"{badges_html}"
-            f"<p><b>心态:</b> {esc(MENTALITY_LABELS.get(g.mentality, str(g.mentality)))} | "
+            f"<p><b>综合分 (方案A):</b> <b>{u.composite_score:.3f}</b> (校准预期 {u.cal_xpts:.2f} 分{u_worst_html}) | "
+            f"<b>心态:</b> {esc(MENTALITY_LABELS.get(g.mentality, str(g.mentality)))} | "
             f"<b>复杂度:</b> 球队 {comp.team_raw}/49 · 综合 {comp.total_score_0_100}/100 | "
             f"<b>无球换位:</b> {g.phase_shift_count} 人 | <b>文件:</b> {file_html}</p>"
             f"<p><b>已勾选球队指令 ({len(ti_items)}/{total_ti} 项，其余保持默认):</b> {ti_html}</p>"
@@ -457,7 +488,7 @@ def generate_reports(
     top_row = champ_rows[0] if champ_rows else None
     leader_kpi_val = esc(top_row["genome"].shape_label) if top_row else "筛选中"
     leader_kpi_sub = (
-        f"场均 {top_row['u'].ppg:.2f} 分 (折合38轮≈{round(top_row['u'].ppg * 38)}分) · 预期 {top_row['u'].xpts:.2f} 分 · {top_row['u'].matches} 场"
+        f"综合分 {top_row['u'].composite_score:.3f} · 场均 {top_row['u'].ppg:.2f} 分 (折合38轮≈{round(top_row['u'].ppg * 38)}分) · 校准预期 {top_row['u'].cal_xpts:.2f} 分 · {top_row['u'].matches} 场"
         if top_row
         else "等待首批样本"
     )
@@ -508,6 +539,10 @@ h3{{color:#0f172a;font-size:16px;font-weight:700;margin:0 0 10px;display:flex;fl
 .kpi-val{{color:#0f172a;font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}}
 .kpi-sub{{color:#1d4ed8;font-size:12.5px;font-weight:500;margin-top:4px;font-variant-numeric:tabular-nums}}
 .meta{{background:#f8fafc;color:#1e293b;padding:11px 16px;border-radius:10px;border:1px solid #cbd5e1;margin-bottom:22px;font-size:13.5px}}
+.score-box{{background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;border-left:4px solid #1e3a8a;border-radius:10px;padding:13px 16px;margin:0 0 22px;font-size:13.5px;line-height:1.65}}
+.score-box-title{{color:#0f172a;font-size:14.5px;font-weight:700;margin:0 0 6px}}
+.score-box ul{{margin:0;padding-left:18px}}
+.score-box li{{margin:3px 0}}
 .table-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:12px 0 24px;border-radius:10px;border:1px solid #cbd5e1;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.03)}}
 table{{width:100%;border-collapse:collapse;background:#ffffff;min-width:680px;font-variant-numeric:tabular-nums}}
 th,td{{padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:13.5px;vertical-align:top;color:#1e293b}}
@@ -546,14 +581,23 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 <div class="meta">
   <b>最近同步时间:</b> {esc(now_str)}{meta_extra}
 </div>
+<div class="score-box">
+  <div class="score-box-title">综合分怎么算？（方案 A · 科学全能评分）</div>
+  <ul>
+    <li><b>1. 挤干 xG（预期进球）水分：</b>按 6.8 万+ 场弱队实测转化率，将弱队 <code>xGF</code>（我方预期进球）按 <code>×0.89</code>、<code>xGA</code>（我方预期失球）按 <code>×1.13</code> 折算，得出更真实的校准版 <code>xPts</code>（预期场均得分），剔除“门户大开互捅”虚高阵。</li>
+    <li><b>2. 场次越多越看真拿分：</b>24 场初筛偏重校准版 <code>xPts</code>（预期场均得分，占 75%），踢满 240 场定榜后平滑切至 <b>60% <code>PPG</code>（实际场均拿分）＋ 40% 校准版 <code>xPts</code>（预期场均得分）</b> ＋ 实际 <code>GD</code>（场均净胜球）微调。</li>
+    <li><b>3. 大样本保底保护：</b>扣减 <code>0.5 × SE</code>（统计波动误差），踢的场次越多越稳，防止小样本靠运气冲榜。</li>
+    <li><b>4. 反偏科短板分：</b>把打 12 种 AI 阵型里最差 2 项的平均分计入 <b>12%</b> 权重，逼程序炼出打主流阵型都不虚的万金油神阵。</li>
+  </ul>
+</div>
 <h2>一、多情境冠军矩阵（弱队低 CA 越级为核心）</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>情境定位</th><th>阵型变化</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th>{even_th}{fav_th}<th title="攻防转换需换位人数 / 团队复杂度（满分49，越低越容易练满熟练度）">无球换位 / 复杂度</th><th>战术文件</th></tr></thead>
+<thead><tr><th>情境定位</th><th>阵型变化</th><th title="方案A综合评分：弱队xG挤水校准 + 随样本递增加重真实PPG + 扣减统计误差 + 12%最差2阵型短板分">综合分</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th>{even_th}{fav_th}<th title="攻防转换需换位人数 / 团队复杂度（满分49，越低越容易练满熟练度）">无球换位 / 复杂度</th><th>战术文件</th></tr></thead>
 <tbody>{''.join(html_rows)}</tbody>
 </table></div>
 <h2>二、AI 常见阵型对位克制表（弱队越级）</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>对手阵型</th><th>最佳应对阵型</th><th>冠军 ID</th><th>弱队场均得分</th><th title="按每场射门机会质量估算的应得分数，过滤运气成分">预期场均得分</th><th title="每场创造预期进球减去送出预期失球，越偏正说明场面越占优">场均预期净胜球</th><th>实测场次</th></tr></thead>
+<thead><tr><th>对手阵型</th><th>最佳应对阵型</th><th>冠军 ID</th><th title="按方案A计算的对阵该单一AI阵型的综合得分">综合分</th><th>弱队场均得分</th><th title="按每场射门机会质量估算的应得分数，过滤运气成分">预期场均得分</th><th title="每场创造预期进球减去送出预期失球，越偏正说明场面越占优">场均预期净胜球</th><th>实测场次</th></tr></thead>
 <tbody>{''.join(opp_rows)}</tbody>
 </table></div>
 <h2>三、各冠军战术详细配置</h2>
@@ -568,17 +612,18 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
   独立双阶段组合 <b>{cov['unique_dual_pairs']}</b> 种
 </div>
 <div class="table-wrap"><table>
-<thead><tr><th>阵型流派</th><th>已测方案 / 独立阵型</th><th>当前该流派榜首</th><th>弱队场均得分 (样本)</th><th>预期场均得分</th><th>换位人数</th></tr></thead>
+<thead><tr><th>阵型流派</th><th>已测方案 / 独立阵型</th><th>当前该流派榜首</th><th title="方案A综合评分">综合分</th><th>弱队场均得分 (样本)</th><th>预期场均得分</th><th>换位人数</th></tr></thead>
 <tbody>{''.join(
     f"<tr><td><b>{esc(fr['fam'].title)}</b><br><small>{esc(fr['fam'].description)}</small></td>"
     f"<td>{fr['tested_count']} 套 / {fr['unique_shapes']} 种</td>"
     + (
         f"<td><code>{esc(fr['best'][1].shape_label)}</code> <small><code>({esc(fr['best'][0][:8])})</code></small></td>"
+        f"<td><b>{screening_score(fr['best'][2]):.3f}</b></td>"
         f"<td><b>{fr['best'][2].ppg:.2f} 分</b><br><small>实测 {fr['best'][2].matches} 场 · 折合38轮≈{round(fr['best'][2].ppg * 38)}分</small></td>"
         f"<td>{fr['best'][2].xpts:.2f} 分</td>"
         f"<td>{fr['best'][1].phase_shift_count} 人</td>"
         if fr["best"] is not None
-        else "<td><span class='muted'>待遍历</span></td><td>-</td><td>-</td><td>-</td>"
+        else "<td><span class='muted'>待遍历</span></td><td>-</td><td>-</td><td>-</td><td>-</td>"
     )
     + "</tr>"
     for fr in family_rows

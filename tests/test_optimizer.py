@@ -39,7 +39,7 @@ from optimizer.genome import (
 )
 from optimizer.publisher import publish_run_to_docs
 from optimizer.report import generate_reports
-from optimizer.scoring import aggregate_matches, calc_xpts, paired_comparison
+from optimizer.scoring import aggregate_matches, calc_calibrated_xpts, calc_xpts, paired_comparison, screening_score
 from optimizer.search import (
     MODE_PRESETS,
     RESTART_EXIT_CODE,
@@ -54,6 +54,7 @@ from optimizer.search import (
     is_budget_exhausted,
     main as search_main,
     parse_args,
+    rescue_historical_gems,
     run_multi_round_refinement,
     select_diverse_elites,
 )
@@ -1716,6 +1717,202 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertIn("512", html_txt)
             self.assertIn("662", html_txt)
             self.assertIn("1526", html_txt)
+            self.assertNotIn("#94a3b8", html_txt)
+            self.assertNotIn("#64748b", html_txt)
+            self.assertIsNone(re.search(r"[CD]:\\", html_txt))
+            self.assertIsNone(re.search(r"[CD]:\\", md_txt))
+
+    def test_plan_a_composite_scoring_calibration_lcb_and_worst_floor(self) -> None:
+        # 1. Underdog calibration discounts raw xG efficiency vs even tier
+        self.assertLess(calc_calibrated_xpts(1.3, 1.3, "underdog"), calc_xpts(1.3, 1.3))
+        self.assertAlmostEqual(calc_calibrated_xpts(1.3, 1.3, "even"), calc_xpts(1.3, 1.3), places=9)
+
+        rows_u = [
+            {
+                "tier": "underdog", "opponent_id": f"o{i%12}", "opponent_formation": f"F{i%12}",
+                "venue": "H" if i % 2 == 0 else "A", "seed": i,
+                "goals_for": 1, "goals_against": 1, "xg_for": 1.3, "xg_against": 1.3,
+                "shots_for": 10, "shots_against": 10, "possession_for": 0.48,
+            }
+            for i in range(48)
+        ]
+        st_u = aggregate_matches(rows_u)
+        self.assertLess(st_u.cal_xpts, st_u.xpts)
+
+        # 2. Larger sample (400m vs 200m) has smaller SE and higher Plan A composite_score
+        def _pattern_rows(n: int) -> list[dict[str, object]]:
+            out = []
+            for i in range(n):
+                win = (i % 3 == 0)
+                out.append({
+                    "tier": "underdog", "opponent_id": f"o{i%12}", "opponent_formation": f"F{i%12}",
+                    "venue": "H" if i % 2 == 0 else "A", "seed": i,
+                    "goals_for": 2 if win else 0, "goals_against": 0 if win else 1,
+                    "xg_for": 1.6 if win else 0.7, "xg_against": 0.7 if win else 1.4,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.50,
+                })
+            return out
+
+        st_200 = aggregate_matches(_pattern_rows(200))
+        st_400 = aggregate_matches(_pattern_rows(400))
+        self.assertLess(st_400.blend_se, st_200.blend_se)
+        self.assertGreater(screening_score(st_400), screening_score(st_200))
+
+        # 3. Anti-counter worst-2 floor prefers steady 12-formation performance over brittle splits
+        balanced_rows = []
+        skewed_rows = []
+        for fi in range(12):
+            for k in range(4):
+                idx = fi * 4 + k
+                balanced_rows.append({
+                    "tier": "underdog", "opponent_id": f"o{fi}", "opponent_formation": f"Form_{fi}",
+                    "venue": "H" if k % 2 == 0 else "A", "seed": idx,
+                    "goals_for": 1, "goals_against": 1, "xg_for": 1.2, "xg_against": 1.2,
+                    "shots_for": 10, "shots_against": 10, "possession_for": 0.50,
+                })
+                if fi < 2:
+                    gf, ga, xgf, xga = 0, 2, 0.4, 2.1
+                elif fi < 4:
+                    gf, ga, xgf, xga = 2, 0, 2.1, 0.4
+                else:
+                    gf, ga, xgf, xga = 1, 1, 1.2, 1.2
+                skewed_rows.append({
+                    "tier": "underdog", "opponent_id": f"o{fi}", "opponent_formation": f"Form_{fi}",
+                    "venue": "H" if k % 2 == 0 else "A", "seed": idx,
+                    "goals_for": gf, "goals_against": ga, "xg_for": xgf, "xg_against": xga,
+                    "shots_for": 10, "shots_against": 10, "possession_for": 0.50,
+                })
+        st_bal = aggregate_matches(balanced_rows)
+        st_skew = aggregate_matches(skewed_rows)
+        self.assertLess(st_skew.worst2_form_score, st_bal.worst2_form_score)
+        self.assertIn(st_skew.worst_form_label, {"Form_0", "Form_1"})
+        self.assertGreater(screening_score(st_bal), screening_score(st_skew))
+
+    def test_rescue_historical_gems_promotes_stranded_24m_and_96m(self) -> None:
+        seeds = build_initial_seeds(self.domain)
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS[:12]]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        g_champ = seeds[0]
+        g_gem24 = seeds[1]
+        g_gem96 = seeds[2]
+
+        class MockGemBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+                self.workers = 2
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                rows = []
+                for j in jobs:
+                    gid = j["genome_id"]
+                    is_gem = gid != g_champ.genome_id
+                    rows.append({
+                        "genome_id": gid,
+                        "tier": j["tier"],
+                        "opponent_id": j["opponent_id"],
+                        "opponent_formation": opp_map[j["opponent_id"]].formation_group,
+                        "venue": j["venue"],
+                        "seed": int(j["seed"]),
+                        "goals_for": 2 if is_gem else 1,
+                        "goals_against": 0 if is_gem else 2,
+                        "xg_for": 2.0 if is_gem else 1.0,
+                        "xg_against": 0.6 if is_gem else 1.8,
+                        "shots_for": 14,
+                        "shots_against": 7,
+                        "possession_for": 0.54,
+                        "native_elapsed_s": 0.01,
+                    })
+                return rows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            arch = OptimizerArchive(Path(tmp) / "rescue_gems.db")
+            cid = arch.register_genome(g_champ, "seed", 0)
+            g24_id = arch.register_genome(g_gem24, "evo_gen1", 1)
+            g96_id = arch.register_genome(g_gem96, "evo_gen2", 2)
+            bridge = MockGemBridge(self.domain)
+
+            sched_24 = build_schedule(opps, "underdog", 24, base_seed=100000)
+            sched_96 = build_schedule(opps, "underdog", 96, base_seed=100000)
+            sched_240 = build_schedule(opps, "underdog", 240, base_seed=100000)
+
+            arch.record_matches(bridge.evaluate_jobs([{"genome_id": cid, **s} for s in sched_240], arch.genomes, opp_map, Path(tmp)))
+            arch.record_matches(bridge.evaluate_jobs([{"genome_id": g24_id, **s} for s in sched_24], arch.genomes, opp_map, Path(tmp)))
+            arch.record_matches(bridge.evaluate_jobs([{"genome_id": g96_id, **s} for s in sched_96], arch.genomes, opp_map, Path(tmp)))
+
+            res1 = rescue_historical_gems(
+                bridge=bridge,
+                archive=arch,
+                opponents_by_id=opp_map,
+                sched_s2=sched_96,
+                sched_s2b=sched_240,
+                work_dir=Path(tmp),
+                cooldown_seconds=0.0,
+                budget_fn=lambda: False,
+                checkpoint_fn=lambda: None,
+            )
+            self.assertIn(g24_id, res1["s2"])
+            self.assertIn(g96_id, res1["s2b"])
+            self.assertGreaterEqual(len(arch.rows_for(g24_id, "underdog")), 96)
+            self.assertGreaterEqual(len(arch.rows_for(g96_id, "underdog")), 240)
+            self.assertEqual(arch.get_meta("plan_a_gem_rescue_done"), 1)
+
+            # Second run must be an idempotent no-op
+            res2 = rescue_historical_gems(
+                bridge=bridge,
+                archive=arch,
+                opponents_by_id=opp_map,
+                sched_s2=sched_96,
+                sched_s2b=sched_240,
+                work_dir=Path(tmp),
+                cooldown_seconds=0.0,
+                budget_fn=lambda: False,
+                checkpoint_fn=lambda: None,
+            )
+            self.assertEqual(res2, {"s2": [], "s2b": []})
+            arch.close()
+
+    def test_report_includes_composite_score_column_and_explainer(self) -> None:
+        import re
+
+        rng = random.Random(505)
+        p_4231 = ("DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR", "ST")
+        g1 = build_fair_formation_candidate(p_4231, p_4231, self.domain, rng)
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "comp_rep"
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            gid = arch.register_genome(g1, "sweep_core", 1)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": f"opp{j%12}",
+                    "opponent_formation": f"Opp_{j%6}", "venue": "H" if j % 2 == 0 else "A", "seed": 3000 + j,
+                    "goals_for": 2 if j % 3 == 0 else 1, "goals_against": 1,
+                    "xg_for": 1.6, "xg_against": 1.0,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.52, "native_elapsed_s": 0.01,
+                }
+                for j in range(24)
+            ])
+            md_path, html_path = generate_reports(
+                arch,
+                self.domain,
+                run_dir,
+                {},
+                {"status": "运行中 (Live)", "mode": "marathon", "cycle": 1, "generation": 1, "elapsed_seconds": 60.0},
+                public_mode=True,
+                html_filename="index.html",
+                repo_url="https://github.com/example/repo",
+                min_matches_override=8,
+            )
+            html_txt = html_path.read_text(encoding="utf8")
+            md_txt = md_path.read_text(encoding="utf8")
+            arch.close()
+
+            self.assertIn("综合分怎么算", html_txt)
+            self.assertIn("综合分怎么算", md_txt)
+            self.assertIn(">综合分</th>", html_txt)
+            self.assertIn("校准预期", html_txt)
+            self.assertIn("xG（预期进球）", html_txt)
+            self.assertIn("| 综合分 |", md_txt)
             self.assertNotIn("#94a3b8", html_txt)
             self.assertNotIn("#64748b", html_txt)
             self.assertIsNone(re.search(r"[CD]:\\", html_txt))

@@ -438,7 +438,10 @@ class LiveCheckpointer:
         if leader:
             lgid, _, lst = leader
             lshape = self.archive.genomes[lgid].shape_label
-            leader_msg = f"弱队榜首 {lshape} ({lgid[:8]}) PPG={lst.ppg:.2f} xPts={lst.xpts:.2f}"
+            leader_msg = (
+                f"弱队榜首 {lshape} ({lgid[:8]}) "
+                f"综合分={lst.composite_score:.3f} PPG={lst.ppg:.2f} 校准预期={lst.cal_xpts:.2f}"
+            )
         else:
             leader_msg = "暂无弱队榜首"
         print(
@@ -715,6 +718,146 @@ def _run_evolution_generation(
             f"Phase2-G{gen}-S2b",
             cooldown_seconds=cooldown_seconds,
         )
+
+
+def rescue_historical_gems(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents_by_id: dict[str, OpponentPreset],
+    sched_s2: Sequence[dict[str, Any]],
+    sched_s2b: Sequence[dict[str, Any]],
+    work_dir: Path,
+    cooldown_seconds: float,
+    budget_fn: Callable[[], bool],
+    checkpoint_fn: Callable[[], None],
+    *,
+    max_s1_gems: int = 8,
+    max_s2_gems: int = 6,
+) -> dict[str, list[str]]:
+    """One-time rescue of high-Plan-A-scoring 24m/96m historical tactics after switching scoring."""
+    if int(archive.get_meta("plan_a_gem_rescue_done", 0) or 0) >= 1 or budget_fn():
+        return {"s2": [], "s2b": []}
+
+    max_u = max((len(archive.rows_for(gid, "underdog")) for gid in archive.genomes), default=0)
+    if max_u < min(180, len(sched_s2b)):
+        return {"s2": [], "s2b": []}
+
+    niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES)
+    champ_sc = niches["underdog_overall"][1] if "underdog_overall" in niches else -1e9
+    b4_sc = niches["underdog_back4_practical"][1] if "underdog_back4_practical" in niches else champ_sc
+
+    s2_gids: list[str] = []
+    if len(sched_s2) > 24 and not budget_fn():
+        s1_pool: list[tuple[float, int, str, TacticGenome]] = []
+        for gid, g in archive.genomes.items():
+            st = archive.stats_for(gid, "underdog")
+            if 24 <= st.matches < len(sched_s2):
+                s1_pool.append((screening_score(st), st.matches, gid, g))
+        s1_pool.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+        seen_s2: set[str] = set()
+        seen_shapes_s2: set[str] = set()
+        b4_count = 0
+        for sc, _, gid, g in s1_pool:
+            if b4_count >= 2 or len(s2_gids) >= max_s1_gems:
+                break
+            if g.oop_defenders_count == 4 and g.phase_shift_count <= 4 and sc >= b4_sc - 0.05:
+                s2_gids.append(gid)
+                seen_s2.add(gid)
+                seen_shapes_s2.add(g.shape_label)
+                b4_count += 1
+        for sc, _, gid, g in s1_pool:
+            if len(s2_gids) >= max_s1_gems:
+                break
+            if gid not in seen_s2 and g.shape_label not in seen_shapes_s2 and sc >= champ_sc - 0.05:
+                s2_gids.append(gid)
+                seen_s2.add(gid)
+                seen_shapes_s2.add(g.shape_label)
+        for sc, _, gid, g in s1_pool:
+            if len(s2_gids) >= max_s1_gems:
+                break
+            if gid not in seen_s2 and sc >= champ_sc - 0.05:
+                s2_gids.append(gid)
+                seen_s2.add(gid)
+
+        if s2_gids:
+            print(
+                f"[GemRescue-S2] 按方案 A 重评捞回 {len(s2_gids)} 套历史 24 场高潜力遗珠 "
+                f"({', '.join(g[:8] for g in s2_gids)})，补跑至 {len(sched_s2)} 场复赛...",
+                flush=True,
+            )
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                s2_gids,
+                sched_s2,
+                work_dir,
+                "GemRescue-S2",
+                cooldown_seconds=cooldown_seconds,
+            )
+            checkpoint_fn()
+
+    s2b_gids: list[str] = []
+    s2b_floor = min(180, len(sched_s2b))
+    if len(sched_s2b) > len(sched_s2) and not budget_fn():
+        niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES)
+        champ_sc = niches["underdog_overall"][1] if "underdog_overall" in niches else champ_sc
+        b4_sc = niches["underdog_back4_practical"][1] if "underdog_back4_practical" in niches else champ_sc
+
+        s2_pool: list[tuple[float, int, str, TacticGenome]] = []
+        for gid, g in archive.genomes.items():
+            st = archive.stats_for(gid, "underdog")
+            if len(sched_s2) <= st.matches < s2b_floor:
+                s2_pool.append((screening_score(st), st.matches, gid, g))
+        s2_pool.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+        seen_s2b: set[str] = set()
+        seen_shapes_s2b: set[str] = set()
+        b4_count = 0
+        for sc, _, gid, g in s2_pool:
+            if b4_count >= 2 or len(s2b_gids) >= max_s2_gems:
+                break
+            if g.oop_defenders_count == 4 and g.phase_shift_count <= 4 and sc >= b4_sc - 0.02:
+                s2b_gids.append(gid)
+                seen_s2b.add(gid)
+                seen_shapes_s2b.add(g.shape_label)
+                b4_count += 1
+        for sc, _, gid, g in s2_pool:
+            if len(s2b_gids) >= max_s2_gems:
+                break
+            if gid not in seen_s2b and g.shape_label not in seen_shapes_s2b and sc >= champ_sc - 0.02:
+                s2b_gids.append(gid)
+                seen_s2b.add(gid)
+                seen_shapes_s2b.add(g.shape_label)
+        for sc, _, gid, g in s2_pool:
+            if len(s2b_gids) >= max_s2_gems:
+                break
+            if gid not in seen_s2b and sc >= champ_sc - 0.02:
+                s2b_gids.append(gid)
+                seen_s2b.add(gid)
+
+        if s2b_gids:
+            print(
+                f"[GemRescue-S2b] 捞回 {len(s2b_gids)} 套 96 场高分遗珠 "
+                f"({', '.join(g[:8] for g in s2b_gids)})，补跑至 {len(sched_s2b)} 场深度验证...",
+                flush=True,
+            )
+            _evaluate_missing(
+                bridge,
+                archive,
+                opponents_by_id,
+                s2b_gids,
+                sched_s2b,
+                work_dir,
+                "GemRescue-S2b",
+                cooldown_seconds=cooldown_seconds,
+            )
+            checkpoint_fn()
+
+    if not budget_fn():
+        archive.set_meta("plan_a_gem_rescue_done", 1)
+    return {"s2": s2_gids, "s2b": s2b_gids}
 
 
 def _backfill_promising_candidates(
@@ -1148,6 +1291,18 @@ def run_optimization(args: argparse.Namespace) -> Path:
 
         if cfg.name == "marathon":
             # ---------------- MARATHON CYCLIC ENGINE ----------------
+            if not budget_exhausted(0.90):
+                rescue_historical_gems(
+                    bridge=bridge,
+                    archive=archive,
+                    opponents_by_id=opponents_by_id,
+                    sched_s2=sched_s2,
+                    sched_s2b=sched_s2b,
+                    work_dir=work_dir,
+                    cooldown_seconds=cooldown_sec,
+                    budget_fn=lambda: budget_exhausted(0.92),
+                    checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
+                )
             cycle_idx = int(archive.get_meta("last_cycle", 0))
             gen_idx = int(archive.get_meta("last_generation", 0))
             while not budget_exhausted(0.95):
