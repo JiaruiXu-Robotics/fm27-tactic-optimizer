@@ -9,6 +9,9 @@ import sqlite3
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+import optimizer.genome as _genome_mod
+if getattr(_genome_mod, "FORMATION_LABEL_VERSION", 0) < 2:
+    _genome_mod = importlib.reload(_genome_mod)
 from optimizer.genome import TacticGenome
 import optimizer.scoring as _scoring_mod
 if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):

@@ -13,7 +13,7 @@ if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
     _scoring_mod = importlib.reload(_scoring_mod)
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 import optimizer.genome as _genome_mod
-if not hasattr(_genome_mod, "compute_formation_coverage_stats"):
+if getattr(_genome_mod, "FORMATION_LABEL_VERSION", 0) < 2 or not hasattr(_genome_mod, "compute_formation_coverage_stats"):
     _genome_mod = importlib.reload(_genome_mod)
 from optimizer.genome import CatalogDomain, TacticGenome
 from optimizer.scoring import TacticStats, aggregate_by_formation, aggregate_matches, screening_score

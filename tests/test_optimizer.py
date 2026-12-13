@@ -26,6 +26,7 @@ from optimizer.genome import (
     TacticGenome,
     _build_random_phase_cells,
     _core_formation_pair_entries,
+    _formation_code,
     build_fair_formation_candidate,
     build_initial_seeds,
     build_random_diverse_genome,
@@ -1917,6 +1918,25 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertNotIn("#64748b", html_txt)
             self.assertIsNone(re.search(r"[CD]:\\", html_txt))
             self.assertIsNone(re.search(r"[CD]:\\", md_txt))
+
+    def test_formation_code_fm27_5row_and_standard_labels(self) -> None:
+        cases = (
+            (["GK", "DCL", "DC", "DCR", "WBL", "DML", "DMR", "WBR", "AMCL", "AMCR", "ST"], "3-4-2-1"),
+            (["GK", "DCL", "DC", "DCR", "WBL", "WBR", "MCL", "MCR", "AMCL", "AMCR", "ST"], "3-2-2-2-1"),
+            (["GK", "DL", "DCL", "DCR", "DR", "DMC", "MCL", "MCR", "AML", "ST", "AMR"], "4-3-3"),
+            (["GK", "DL", "DCL", "DCR", "DR", "MCL", "MC", "MCR", "AML", "ST", "AMR"], "4-3-3"),
+            (["GK", "DL", "DCL", "DCR", "DR", "MCL", "MC", "MCR", "AMCL", "AMCR", "ST"], "4-3-2-1"),
+            (["GK", "DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "STL", "STR", "AMR"], "4-2-4"),
+            (["GK", "DL", "DCL", "DCR", "DR", "DML", "DMR", "AMCL", "AMCR", "STL", "STR"], "4-2-2-2"),
+            (["GK", "DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "ST", "AMR"], "5-2-3"),
+            (["GK", "DL", "DCL", "DC", "DCR", "DR", "DML", "DMR", "AML", "AMC", "AMR"], "5-2-3-0"),
+            (["GK", "DL", "DCL", "DC", "DCR", "DR", "DMC", "MCL", "MCR", "STL", "STR"], "5-3-2"),
+            (["GK", "DCL", "DC", "DCR", "WBL", "DML", "DMR", "WBR", "AML", "ST", "AMR"], "3-4-3"),
+            (["GK", "DL", "DCL", "DCR", "DR", "DML", "DMR", "AML", "AMCL", "AMCR", "AMR"], "4-2-4-0"),
+            (["GK", "DCL", "DCR", "WBL", "DMC", "WBR", "MCL", "MCR", "AML", "ST", "AMR"], "2-3-2-3"),
+        )
+        for pos_list, expected in cases:
+            self.assertEqual(_formation_code(pos_list), expected, pos_list)
 
 
 if __name__ == "__main__":

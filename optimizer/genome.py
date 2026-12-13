@@ -168,16 +168,42 @@ def _make_cell(position: str, role: str, domain: CatalogDomain, pis: Mapping[int
     }
 
 
-def _formation_code(positions: list[str]) -> str:
+FORMATION_LABEL_VERSION = 2
+
+
+def _formation_code(positions: Sequence[str]) -> str:
+    """Format an 11-slot position list using FM27's true 5 horizontal pitch rows + standard FM labels."""
     pos_set = positions[1:]  # skip GK
     d = sum(1 for p in pos_set if p in {"DR", "DL", "DCR", "DC", "DCL"})
     wb = sum(1 for p in pos_set if p in {"WBR", "WBL"})
     dm = sum(1 for p in pos_set if p in {"DMR", "DMC", "DML"})
     m = sum(1 for p in pos_set if p in {"MR", "ML", "MCR", "MC", "MCL"})
-    am = sum(1 for p in pos_set if p in {"AMR", "AML", "AMCR", "AMC", "AMCL"})
+    am_w = sum(1 for p in pos_set if p in {"AMR", "AML"})
+    am_c = sum(1 for p in pos_set if p in {"AMCR", "AMC", "AMCL"})
+    am = am_w + am_c
     st = sum(1 for p in pos_set if p in {"STR", "ST", "STL"})
-    bands = [d, wb, dm, m, am, st]
-    return "-".join(str(x) for x in bands if x > 0)
+
+    # 1. Classic FM27 4-3-3 (both 1DM+2MC and 3MC with AML+AMR+1ST)
+    if d == 4 and wb == 0 and am_w == 2 and am_c == 0 and st == 1 and ((dm == 1 and m == 2) or (dm == 0 and m == 3)):
+        return "4-3-3"
+
+    # 2. Classic FM27 5-3-2 (5 defenders + 1DM+2MC + 2ST)
+    if d == 5 and wb == 0 and dm == 1 and m == 2 and am == 0 and st == 2:
+        return "5-3-2"
+
+    # 3. Standard wide-attacker frontline (AML+AMR + 1 or 2 ST, no central AMC):
+    #    Merges wide wingers + ST(s) into classic front 3/4 (e.g. 5-2-3, 3-4-3, 4-2-4, 2-3-2-3)
+    if am_w == 2 and am_c == 0 and st in (1, 2):
+        bands = [d, wb + dm, m, am_w + st]
+        return "-".join(str(x) for x in bands if x > 0)
+
+    # 4. General FM27 true 5 horizontal rows: [Def(y=76-78), WB+DM(y=61-62), Mid(y=45), AM(y=28), ST(y=12)]
+    #    Appends '-0' when strikerless (st == 0) so 5-2-3-0 / 4-2-4-0 are never confused with 3-ST / 2-ST shapes
+    bands = [d, wb + dm, m, am, st]
+    code = "-".join(str(x) for x in bands if x > 0)
+    if st == 0:
+        code += "-0"
+    return code
 
 
 @dataclass(frozen=True)
@@ -2189,7 +2215,7 @@ FORMATION_FAMILY_SPECS: tuple[FormationFamilySpec, ...] = (
     ),
     FormationFamilySpec(
         key="back5_523",
-        title="五后卫 / 翼卫 5-2-3 (边锋+中锋 / 三前锋)",
+        title="五后卫 / 翼卫 5-2-3 / 3-4-3 (边锋+中锋 / 三前锋)",
         description="无球五后卫 + 双中场 + 双边锋配单中锋或三正印前锋体系",
         matches=lambda g: (
             g.oop_defenders_count == 5
@@ -2203,7 +2229,7 @@ FORMATION_FAMILY_SPECS: tuple[FormationFamilySpec, ...] = (
     ),
     FormationFamilySpec(
         key="back5_5221",
-        title="五后卫 / 翼卫 5-2-2-1 (双前腰单锋 / 无锋5-2-3-0)",
+        title="五后卫 / 翼卫 5-2-2-1 / 3-4-2-1 (双前腰单锋 / 无锋5-2-3-0)",
         description="无球五后卫 + 双中场 + 双前腰配单前锋（或三前腰无锋收缩防守）",
         matches=lambda g: (
             g.oop_defenders_count == 5
