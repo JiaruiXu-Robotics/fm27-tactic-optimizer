@@ -38,7 +38,7 @@ from optimizer.genome import (
     select_uncovered_formation_candidates,
     validate_and_repair,
 )
-from optimizer.publisher import publish_run_to_docs
+from optimizer.publisher import _match_exported_fmf, publish_run_to_docs
 from optimizer.report import generate_reports
 from optimizer.scoring import aggregate_matches, calc_calibrated_xpts, calc_xpts, paired_comparison, screening_score
 from optimizer.search import (
@@ -49,6 +49,7 @@ from optimizer.search import (
     ModeConfig,
     _HotRestartRequested,
     _evaluate_missing,
+    _export_champions,
     apply_process_priority,
     build_schedule,
     disable_console_quick_edit,
@@ -1937,6 +1938,82 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
         )
         for pos_list, expected in cases:
             self.assertEqual(_formation_code(pos_list), expected, pos_list)
+
+    def test_publisher_and_exporter_prefer_canonical_fmf_and_clean_stale(self) -> None:
+        rng = random.Random(606)
+        p_3421 = ("DCL", "DC", "DCR", "WBL", "DML", "DMR", "WBR", "AMCL", "AMCR", "ST")
+        g = build_fair_formation_candidate(p_3421, p_3421, self.domain, rng)
+        self.assertEqual(g.shape_label, "3-4-2-1 -> 3-4-2-1")
+
+        class _MockFmfBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+
+            def export_fmf(self, genome: TacticGenome, out_path: Path, name: str) -> dict[str, bool]:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b"CANONICAL_FMF")
+                return {"native_roundtrip_verified": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_dir = root / "runs" / "canon"
+            docs_dir = root / "docs"
+            exp_dir = run_dir / "exports"
+            exp_dir.mkdir(parents=True)
+
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            gid = arch.register_genome(g, "seed", 0)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 2, "goals_against": 1, "xg_for": 1.8, "xg_against": 0.9,
+                    "shots_for": 12, "shots_against": 7, "possession_for": 0.52, "native_elapsed_s": 0.1,
+                }
+                for s in range(8)
+            ])
+            arch.close()
+
+            stale_name = f"FM27_underdog_overall_3-2-2-2-1_to_3-2-2-2-1_{gid[:8]}.fmf"
+            canon_name = f"FM27_underdog_overall_3-4-2-1_to_3-4-2-1_{gid[:8]}.fmf"
+            (exp_dir / stale_name).write_bytes(b"STALE_OLD")
+            (exp_dir / canon_name).write_bytes(b"CANONICAL_OK")
+
+            picked = _match_exported_fmf(
+                exp_dir,
+                gid,
+                expected_niche_key="underdog_overall",
+                expected_shape_label=g.shape_label,
+            )
+            self.assertIsNotNone(picked)
+            self.assertEqual(picked.name, canon_name)
+
+            publish_run_to_docs(
+                run_dir,
+                docs_dir,
+                catalog_path=CATALOG_PATH,
+                repo_root=root,
+                git_push=False,
+                min_matches_override=6,
+            )
+            self.assertTrue((docs_dir / "exports" / canon_name).is_file())
+            self.assertFalse((docs_dir / "exports" / stale_name).exists())
+
+            # Now verify _export_champions removes stale duplicate when exporting with stale cache entry
+            (exp_dir / canon_name).unlink()
+            ro = OptimizerArchive(run_dir / "optimizer.db", read_only=True)
+            cache = {gid: exp_dir / stale_name}
+            res = _export_champions(
+                _MockFmfBridge(self.domain),
+                ro,
+                exp_dir,
+                min_matches_override=6,
+                exported_cache=cache,
+            )
+            ro.close()
+            self.assertEqual(res[gid].name, canon_name)
+            self.assertTrue((exp_dir / canon_name).is_file())
+            self.assertFalse((exp_dir / stale_name).exists())
 
 
 if __name__ == "__main__":

@@ -90,12 +90,33 @@ def _atomic_copy_bytes(data: bytes, dst: Path) -> None:
     os.replace(tmp, dst)
 
 
-def _match_exported_fmf(run_exports_dir: Path, gid: str) -> Path | None:
+def _match_exported_fmf(
+    run_exports_dir: Path,
+    gid: str,
+    *,
+    expected_niche_key: str = "",
+    expected_shape_label: str = "",
+) -> Path | None:
     if not run_exports_dir.is_dir():
         return None
     suffix = f"_{gid[:8]}.fmf"
-    candidates = sorted(p for p in run_exports_dir.glob(f"*{suffix}") if p.is_file())
-    return candidates[0] if candidates else None
+    candidates = [p for p in run_exports_dir.glob(f"*{suffix}") if p.is_file()]
+    if not candidates:
+        return None
+    safe_shape = expected_shape_label.replace(" -> ", "_to_").replace(" ", "") if expected_shape_label else ""
+    if expected_niche_key and safe_shape:
+        exact_name = f"FM27_{expected_niche_key}_{safe_shape}{suffix}"
+        for p in candidates:
+            if p.name == exact_name:
+                return p
+    if safe_shape:
+        shape_suffix = f"_{safe_shape}{suffix}"
+        shape_matches = [p for p in candidates if p.name.endswith(shape_suffix)]
+        if shape_matches:
+            shape_matches.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+            return shape_matches[0]
+    candidates.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    return candidates[0]
 
 
 def _build_live_summary(archive: archive_mod.OptimizerArchive, total_matches: int, total_genomes: int) -> dict[str, Any]:
@@ -165,10 +186,15 @@ def publish_run_to_docs(
 
         exported_for_docs: dict[str, Path] = {}
         keep_names: set[str] = set()
-        for gid, _, _ in niches.values():
+        for niche_key, (gid, _, _) in niches.items():
             if gid in exported_for_docs:
                 continue
-            src_fmf = _match_exported_fmf(run_exports_dir, gid)
+            src_fmf = _match_exported_fmf(
+                run_exports_dir,
+                gid,
+                expected_niche_key=niche_key,
+                expected_shape_label=archive.genomes[gid].shape_label,
+            )
             if src_fmf is not None:
                 dst_fmf = docs_exports_dir / src_fmf.name
                 _atomic_copy_bytes(src_fmf.read_bytes(), dst_fmf)

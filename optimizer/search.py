@@ -340,13 +340,13 @@ def _export_champions(
     for niche_key, (gid, _, _) in niches.items():
         if gid in exported:
             continue
-        if gid in cache and cache[gid].is_file():
-            exported[gid] = cache[gid]
-            continue
         genome = archive.genomes[gid]
         safe_shape = genome.shape_label.replace(" -> ", "_to_").replace(" ", "")
         filename = f"FM27_{niche_key}_{safe_shape}_{gid[:8]}.fmf"
         out_path = exports_dir / filename
+        if gid in cache and cache[gid].is_file() and cache[gid].name == filename:
+            exported[gid] = cache[gid]
+            continue
         if not out_path.is_file():
             try:
                 bridge.export_fmf(genome, out_path, f"FM27 {niche_key} {safe_shape}")
@@ -358,6 +358,9 @@ def _export_champions(
                     flush=True,
                 )
                 continue
+        for stale_dup in exports_dir.glob(f"*_{gid[:8]}.fmf"):
+            if stale_dup.is_file() and stale_dup.name != out_path.name:
+                stale_dup.unlink(missing_ok=True)
         cache[gid] = out_path
         exported[gid] = out_path
     return exported
