@@ -1,10 +1,10 @@
 ﻿param(
     [ValidateSet("smoke", "quick", "full", "marathon")]
     [string]$Mode = "marathon",
-    [int]$Workers = 3,
+    [int]$Workers = 2,
     [ValidateSet("low", "below_normal", "normal")]
     [string]$Priority = "low",
-    [double]$CooldownSeconds = 5,
+    [double]$CooldownSeconds = 8,
     [double]$ReportIntervalMinutes = 30,
     [string]$RunName = "fm27_marathon",
     [switch]$PublishDocs,
