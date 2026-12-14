@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import random
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -38,7 +39,13 @@ from optimizer.genome import (
     select_uncovered_formation_candidates,
     validate_and_repair,
 )
-from optimizer.publisher import _match_exported_fmf, publish_run_to_docs
+from optimizer.publisher import (
+    _git_push_with_fallback,
+    _match_exported_fmf,
+    _parse_windows_proxy_server,
+    main as publisher_main,
+    publish_run_to_docs,
+)
 from optimizer.report import generate_reports
 from optimizer.scoring import aggregate_matches, calc_calibrated_xpts, calc_xpts, paired_comparison, screening_score
 from optimizer.search import (
@@ -2014,6 +2021,128 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertEqual(res[gid].name, canon_name)
             self.assertTrue((exp_dir / canon_name).is_file())
             self.assertFalse((exp_dir / stale_name).exists())
+
+    def test_parse_windows_proxy_server_variants(self) -> None:
+        self.assertEqual(_parse_windows_proxy_server("127.0.0.1:12000"), "http://127.0.0.1:12000")
+        self.assertEqual(_parse_windows_proxy_server("http://127.0.0.1:12000"), "http://127.0.0.1:12000")
+        self.assertEqual(
+            _parse_windows_proxy_server("http=127.0.0.1:8080;https=127.0.0.1:8443"),
+            "http://127.0.0.1:8443",
+        )
+        self.assertEqual(_parse_windows_proxy_server("http=127.0.0.1:8080"), "http://127.0.0.1:8080")
+        self.assertEqual(_parse_windows_proxy_server("socks=127.0.0.1:1080"), "")
+        self.assertEqual(_parse_windows_proxy_server(""), "")
+
+    def test_git_push_with_fallback_recovers_from_timeout_and_failure(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def fake_git_timeout_then_ok(args, cwd, timeout=30):
+            seen_cmds.append(list(args))
+            if len(seen_cmds) == 1:
+                raise subprocess.TimeoutExpired(cmd=["git", *args], timeout=timeout)
+            return subprocess.CompletedProcess(args=["git", *args], returncode=0, stdout=b"", stderr=b"")
+
+        with (
+            patch("optimizer.publisher._detect_windows_system_proxy", return_value="http://127.0.0.1:12000"),
+            patch("optimizer.publisher._git_cmd", side_effect=fake_git_timeout_then_ok),
+        ):
+            ok, err = _git_push_with_fallback(Path("."), timeout=45)
+        self.assertTrue(ok)
+        self.assertEqual(err, "")
+        self.assertEqual(len(seen_cmds), 2)
+        self.assertIn("http.sslBackend=schannel", seen_cmds[0])
+        self.assertIn("http.proxy=http://127.0.0.1:12000", seen_cmds[0])
+        self.assertIn("http.sslBackend=openssl", seen_cmds[1])
+        self.assertIn("http.proxy=http://127.0.0.1:12000", seen_cmds[1])
+
+        def fake_git_all_fail(args, cwd, timeout=30):
+            return subprocess.CompletedProcess(args=["git", *args], returncode=128, stdout=b"", stderr=b"connect failed")
+
+        with (
+            patch("optimizer.publisher._detect_windows_system_proxy", return_value=""),
+            patch("optimizer.publisher._git_cmd", side_effect=fake_git_all_fail),
+        ):
+            ok_fail, err_fail = _git_push_with_fallback(Path("."), timeout=45)
+        self.assertFalse(ok_fail)
+        self.assertEqual(err_fail, "connect failed")
+
+    def test_publish_run_to_docs_retries_push_when_ahead_with_empty_diff(self) -> None:
+        domain = CatalogDomain.from_file(CATALOG_PATH)
+        seed_g = build_initial_seeds(domain)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            run_dir = root / "runs" / "sample_run"
+            docs_dir = root / "docs"
+            run_dir.mkdir(parents=True)
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            gid = arch.register_genome(seed_g, "seed", 0)
+            arch.record_matches([
+                {
+                    "genome_id": gid, "tier": "underdog", "opponent_id": "opp1", "opponent_formation": "4-2-3-1",
+                    "venue": "H" if s % 2 == 0 else "A", "seed": s,
+                    "goals_for": 2, "goals_against": 1, "xg_for": 1.8, "xg_against": 1.0,
+                    "shots_for": 12, "shots_against": 8, "possession_for": 0.52, "native_elapsed_s": 0.2,
+                }
+                for s in range(8)
+            ])
+            arch.close()
+
+            def fake_git(args, cwd, timeout=30):
+                if args[:2] == ["add", "-A"]:
+                    return subprocess.CompletedProcess(args, 0, b"", b"")
+                if args[:3] == ["diff", "--cached", "--quiet"]:
+                    return subprocess.CompletedProcess(args, 0, b"", b"")  # empty diff!
+                if args[:1] == ["remote"]:
+                    return subprocess.CompletedProcess(args, 0, b"origin\n", b"")
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+
+            with (
+                patch("optimizer.publisher._git_cmd", side_effect=fake_git),
+                patch("optimizer.publisher._has_unpushed_commits", return_value=True),
+                patch("optimizer.publisher._git_push_with_fallback", return_value=(True, "")) as mock_push,
+            ):
+                res = publish_run_to_docs(
+                    run_dir,
+                    docs_dir,
+                    catalog_path=CATALOG_PATH,
+                    repo_root=root,
+                    git_push=True,
+                    min_matches_override=6,
+                )
+            self.assertEqual(mock_push.call_count, 1)
+            self.assertFalse(res["commit_created"])
+            self.assertTrue(res["pushed"])
+            self.assertIn("补推", res["git_message"])
+
+    def test_publisher_main_watch_loop_survives_transient_error(self) -> None:
+        calls = 0
+
+        def fake_publish(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise subprocess.TimeoutExpired(cmd=["git", "push"], timeout=60)
+            return {
+                "total_matches": 100,
+                "total_genomes": 10,
+                "exported_fmf_count": 2,
+                "html_path": Path("docs/index.html"),
+                "git_message": "ok",
+            }
+
+        def fake_sleep(sec):
+            if calls >= 2:
+                raise KeyboardInterrupt()
+
+        with (
+            patch("optimizer.publisher.publish_run_to_docs", side_effect=fake_publish),
+            patch("optimizer.publisher.time.sleep", side_effect=fake_sleep),
+            patch("optimizer.publisher._disable_console_quick_edit", return_value=False),
+        ):
+            rc = publisher_main(["--run-dir", "runs/x", "--watch-minutes", "15", "--git-push"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, 2)
 
 
 if __name__ == "__main__":

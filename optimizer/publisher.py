@@ -51,13 +51,111 @@ def _disable_console_quick_edit() -> bool:
 
 def _git_cmd(args: Sequence[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[bytes]:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
         timeout=timeout,
         creationflags=flags,
+        env=env,
     )
+
+
+def _parse_windows_proxy_server(raw: str) -> str:
+    """Normalize a Windows Internet Settings ProxyServer value into a Git HTTP proxy URL."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    chosen = ""
+    if ";" in text or "=" in text:
+        by_scheme: dict[str, str] = {}
+        for part in text.split(";"):
+            item = part.strip()
+            if "=" not in item:
+                continue
+            scheme, addr = item.split("=", 1)
+            scheme_k = scheme.strip().lower()
+            addr_v = addr.strip()
+            if scheme_k and addr_v:
+                by_scheme[scheme_k] = addr_v
+        chosen = by_scheme.get("https") or by_scheme.get("http") or ""
+    else:
+        chosen = text
+    if not chosen:
+        return ""
+    if "://" not in chosen:
+        chosen = f"http://{chosen}"
+    if not chosen.split("://", 1)[1].strip():
+        return ""
+    return chosen
+
+
+def _detect_windows_system_proxy() -> str:
+    """Return the active Windows HKCU system HTTP proxy URL if enabled, else empty string."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg
+
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            enabled, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            if not int(enabled or 0):
+                return ""
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+            return _parse_windows_proxy_server(str(server or ""))
+    except Exception:
+        return ""
+
+
+def _has_unpushed_commits(repo_root: Path) -> bool:
+    """Return True if HEAD has commits ahead of its configured upstream tracking branch."""
+    try:
+        res = _git_cmd(["rev-list", "--count", "@{u}..HEAD"], repo_root, timeout=10)
+        if res.returncode != 0:
+            return False
+        count = int((res.stdout.decode("utf8", errors="ignore").strip() or "0"))
+        return count > 0
+    except Exception:
+        return False
+
+
+def _git_push_with_fallback(repo_root: Path, timeout: int = 60) -> tuple[bool, str]:
+    """Push origin HEAD using Windows system proxy (schannel/openssl) with direct openssl fallback."""
+    candidates: list[list[str]] = []
+    proxy = _detect_windows_system_proxy()
+    if proxy:
+        candidates.append(["-c", "http.sslBackend=schannel", "-c", f"http.proxy={proxy}", "push", "origin", "HEAD"])
+        candidates.append(["-c", "http.sslBackend=openssl", "-c", f"http.proxy={proxy}", "push", "origin", "HEAD"])
+    candidates.append(["-c", "http.sslBackend=openssl", "push", "origin", "HEAD"])
+
+    seen: set[tuple[str, ...]] = set()
+    unique_cmds: list[list[str]] = []
+    for cmd in candidates:
+        t = tuple(cmd)
+        if t not in seen:
+            seen.add(t)
+            unique_cmds.append(cmd)
+
+    last_err = ""
+    for cmd in unique_cmds:
+        try:
+            res = _git_cmd(cmd, repo_root, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            last_err = f"timeout ({timeout}s)"
+            continue
+        except OSError as exc:
+            last_err = str(exc)
+            continue
+        if res.returncode == 0:
+            return True, ""
+        last_err = (
+            res.stderr.decode("utf8", errors="ignore").strip()
+            or res.stdout.decode("utf8", errors="ignore").strip()
+            or f"exit {res.returncode}"
+        )
+    return False, last_err
 
 
 def detect_github_repo_url(repo_root: Path | None) -> str:
@@ -238,38 +336,61 @@ def publish_run_to_docs(
                 rel_docs = str(docs_dir.relative_to(eff_repo)).replace("\\", "/")
             except ValueError:
                 rel_docs = str(docs_dir)
-            add_res = _git_cmd(["add", "-A", "--", rel_docs], eff_repo, timeout=20)
-            if add_res.returncode != 0:
+            try:
+                add_res = _git_cmd(["add", "-A", "--", rel_docs], eff_repo, timeout=20)
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                add_res = None
+                git_message = f"git add 失败: {exc}"
+            if add_res is not None and add_res.returncode != 0:
                 git_message = f"git add 失败: {add_res.stderr.decode('utf8', errors='ignore').strip()}"
-            else:
-                diff_res = _git_cmd(["diff", "--cached", "--quiet", "--", rel_docs], eff_repo, timeout=15)
-                if diff_res.returncode == 0:
-                    git_message = "内容无变化，跳过 Git 提交"
-                else:
+            elif add_res is not None:
+                try:
+                    diff_res = _git_cmd(["diff", "--cached", "--quiet", "--", rel_docs], eff_repo, timeout=15)
+                except (subprocess.TimeoutExpired, OSError) as exc:
+                    diff_res = None
+                    git_message = f"git diff 失败: {exc}"
+
+                def _origin_configured() -> bool:
+                    try:
+                        remote_res = _git_cmd(["remote"], eff_repo, timeout=10)
+                        return remote_res.returncode == 0 and "origin" in remote_res.stdout.decode(
+                            "utf8", errors="ignore"
+                        ).split()
+                    except (subprocess.TimeoutExpired, OSError):
+                        return False
+
+                if diff_res is not None and diff_res.returncode == 0:
+                    if _has_unpushed_commits(eff_repo) and _origin_configured():
+                        ok, err = _git_push_with_fallback(eff_repo, timeout=60)
+                        if ok:
+                            pushed = True
+                            git_message = "内容无新变更，已补推此前待推送提交到 GitHub"
+                        else:
+                            git_message = f"git push 失败: {err}"
+                    else:
+                        git_message = "内容无变化，跳过 Git 提交"
+                elif diff_res is not None:
                     msg = f"Live sync: {total_matches} matches / {total_genomes} tactics"
-                    commit_res = _git_cmd(["commit", "-m", msg, "--", rel_docs], eff_repo, timeout=20)
-                    if commit_res.returncode != 0:
+                    try:
+                        commit_res = _git_cmd(["commit", "-m", msg, "--", rel_docs], eff_repo, timeout=20)
+                    except (subprocess.TimeoutExpired, OSError) as exc:
+                        commit_res = None
+                        git_message = f"git commit 失败: {exc}"
+                    if commit_res is not None and commit_res.returncode != 0:
                         err = commit_res.stderr.decode("utf8", errors="ignore").strip() or commit_res.stdout.decode(
                             "utf8", errors="ignore"
                         ).strip()
                         git_message = f"git commit 失败 (请检查 user.name / user.email): {err}"
-                    else:
+                    elif commit_res is not None:
                         commit_created = True
-                        remote_res = _git_cmd(["remote"], eff_repo, timeout=10)
-                        remotes = remote_res.stdout.decode("utf8", errors="ignore").split()
-                        if "origin" not in remotes:
+                        if not _origin_configured():
                             git_message = "已本地提交，但尚未绑定 origin 远程仓库，跳过 push"
                         else:
-                            push_res = _git_cmd(
-                                ["-c", "http.sslBackend=openssl", "push", "origin", "HEAD"],
-                                eff_repo,
-                                timeout=60,
-                            )
-                            if push_res.returncode == 0:
+                            ok, err = _git_push_with_fallback(eff_repo, timeout=60)
+                            if ok:
                                 pushed = True
                                 git_message = f"已推送到 GitHub ({msg})"
                             else:
-                                err = push_res.stderr.decode("utf8", errors="ignore").strip()
                                 git_message = f"git push 失败: {err}"
 
     return {
@@ -314,27 +435,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     interval_sec = max(0.0, float(args.watch_minutes) * 60.0)
     try:
         while True:
-            if interval_sec > 0.0:
-                scoring_mod = importlib.reload(scoring_mod)
-                genome_mod = importlib.reload(genome_mod)
-                archive_mod = importlib.reload(archive_mod)
-                report_mod = importlib.reload(report_mod)
-            res = publish_run_to_docs(
-                args.run_dir,
-                args.docs_dir,
-                catalog_path=args.catalog_path,
-                repo_root=args.repo_root,
-                git_push=args.git_push,
-                repo_url=args.repo_url,
-            )
-            now_str = time.strftime("%Y-%m-%d %H:%M:%S")
-            msg = (
-                f"[Publish {now_str}] 场次={res['total_matches']} | 方案={res['total_genomes']} | "
-                f"导出.fmf={res['exported_fmf_count']} | {res['html_path']}"
-            )
-            if res["git_message"]:
-                msg += f" | {res['git_message']}"
-            print(msg, flush=True)
+            try:
+                if interval_sec > 0.0:
+                    scoring_mod = importlib.reload(scoring_mod)
+                    genome_mod = importlib.reload(genome_mod)
+                    archive_mod = importlib.reload(archive_mod)
+                    report_mod = importlib.reload(report_mod)
+                res = publish_run_to_docs(
+                    args.run_dir,
+                    args.docs_dir,
+                    catalog_path=args.catalog_path,
+                    repo_root=args.repo_root,
+                    git_push=args.git_push,
+                    repo_url=args.repo_url,
+                )
+                now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                msg = (
+                    f"[Publish {now_str}] 场次={res['total_matches']} | 方案={res['total_genomes']} | "
+                    f"导出.fmf={res['exported_fmf_count']} | {res['html_path']}"
+                )
+                if res["git_message"]:
+                    msg += f" | {res['git_message']}"
+                print(msg, flush=True)
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                if interval_sec <= 0.0:
+                    raise
+                now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                print(f"[Publish {now_str}] 本轮同步异常 ({exc})，将在 {interval_sec:.0f}s 后重试", flush=True)
             if interval_sec <= 0.0:
                 break
             time.sleep(interval_sec)
