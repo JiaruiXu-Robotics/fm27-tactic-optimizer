@@ -400,7 +400,7 @@ class OptimizerArchive:
 
     def top_underdog_overall(
         self,
-        limit: int = 9,
+        limit: int = 10,
         *,
         min_matches_override: int | None = None,
         dedupe_by_shape: bool = True,

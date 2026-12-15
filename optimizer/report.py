@@ -149,7 +149,7 @@ def generate_reports(
 
     best_vs_form = archive.best_by_opponent_formation(unique_gids, tier="underdog", min_matches_per_formation=1)
     top_underdog = archive.top_underdog_overall(
-        limit=9,
+        limit=10,
         min_matches_override=min_matches_override,
         dedupe_by_shape=True,
     )

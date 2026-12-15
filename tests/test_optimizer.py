@@ -2240,9 +2240,9 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             if cand.shape_label not in seen_labels:
                 seen_labels.add(cand.shape_label)
                 rng_forms.append(cand)
-            if len(rng_forms) >= 10:
+            if len(rng_forms) >= 11:
                 break
-        self.assertEqual(len(rng_forms), 10)
+        self.assertEqual(len(rng_forms), 11)
 
         g0 = rng_forms[0]
         alt_mentality = 3 if g0.mentality != 3 else 5
@@ -2261,7 +2261,7 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
 
             def export_fmf(self, genome: TacticGenome, out_path: Path, name: str) -> dict[str, bool]:
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_bytes(b"FMF_TOP9_OK")
+                out_path.write_bytes(b"FMF_TOP10_OK")
                 return {"native_roundtrip_verified": True}
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -2275,9 +2275,9 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             for idx, g in enumerate(rng_forms):
                 gid = arch.register_genome(g, "sweep_oop", 1)
                 gids.append(gid)
-                wins = max(0, 20 - idx * 2)
-                xg_f = 2.4 - idx * 0.14
-                xg_a = 0.7 + idx * 0.08
+                wins = max(0, 22 - idx * 2)
+                xg_f = 2.5 - idx * 0.13
+                xg_a = 0.65 + idx * 0.08
                 arch.record_matches(
                     [
                         {
@@ -2310,10 +2310,10 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                         "opponent_formation": f"Opp_{j % 6}",
                         "venue": "H" if j % 2 == 0 else "A",
                         "seed": 5000 + j,
-                        "goals_for": 2 if j < 19 else 0,
+                        "goals_for": 2 if j < 21 else 0,
                         "goals_against": 1,
-                        "xg_for": 2.35,
-                        "xg_against": 0.72,
+                        "xg_for": 2.45,
+                        "xg_against": 0.67,
                         "shots_for": 14,
                         "shots_against": 8,
                         "possession_for": 0.54,
@@ -2324,14 +2324,14 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             )
 
             niches = arch.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=8)
-            top9 = arch.top_underdog_overall(limit=9, min_matches_override=8, dedupe_by_shape=True)
-            self.assertEqual(len(top9), 9)
-            self.assertEqual(top9[0][0], niches["underdog_overall"][0])
-            self.assertEqual(top9[0][0], gids[0])
-            top9_gids = [item[0] for item in top9]
-            self.assertNotIn(clone_gid, top9_gids)
-            for i in range(8):
-                self.assertGreaterEqual(top9[i][1], top9[i + 1][1])
+            top10 = arch.top_underdog_overall(limit=10, min_matches_override=8, dedupe_by_shape=True)
+            self.assertEqual(len(top10), 10)
+            self.assertEqual(top10[0][0], niches["underdog_overall"][0])
+            self.assertEqual(top10[0][0], gids[0])
+            top10_gids = [item[0] for item in top10]
+            self.assertNotIn(clone_gid, top10_gids)
+            for i in range(9):
+                self.assertGreaterEqual(top10[i][1], top10[i + 1][1])
 
             exported = _export_champions(
                 _MockTopExportBridge(self.domain),
@@ -2339,10 +2339,10 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 run_dir / "exports",
                 min_matches_override=8,
             )
-            for gid in top9_gids:
+            for gid in top10_gids:
                 self.assertIn(gid, exported)
                 self.assertTrue(exported[gid].is_file())
-            self.assertTrue(exported[top9_gids[0]].name.startswith("FM27_underdog_overall_"))
+            self.assertTrue(exported[top10_gids[0]].name.startswith("FM27_underdog_overall_"))
             arch.close()
 
             pub = publish_run_to_docs(
@@ -2352,21 +2352,21 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 git_push=False,
                 min_matches_override=8,
             )
-            self.assertGreaterEqual(pub["exported_fmf_count"], 9)
-            for gid in top9_gids:
+            self.assertGreaterEqual(pub["exported_fmf_count"], 10)
+            for gid in top10_gids:
                 self.assertTrue((docs_dir / "exports" / exported[gid].name).is_file())
 
             html_txt = (docs_dir / "index.html").read_text(encoding="utf8")
             md_txt = (docs_dir / "report.md").read_text(encoding="utf8")
             self.assertIn("<details class='rank-details'>", html_txt)
-            self.assertIn("展开弱队越级总榜 第 2 ~ 9 名", html_txt)
-            for r in range(2, 10):
+            self.assertIn("展开弱队越级总榜 第 2 ~ 10 名", html_txt)
+            for r in range(2, 11):
                 self.assertIn(f">{'#'}{r}</span>", html_txt)
                 self.assertIn(f"| #{r} |", md_txt)
-            for gid in top9_gids[1:]:
+            for gid in top10_gids[1:]:
                 self.assertIn(exported[gid].name, html_txt)
                 self.assertIn(exported[gid].name, md_txt)
-            self.assertIn("### 弱队越级总榜 TOP 9", md_txt)
+            self.assertIn("### 弱队越级总榜 TOP 10", md_txt)
             self.assertNotIn("#94a3b8", html_txt)
             self.assertNotIn("#64748b", html_txt)
             self.assertIsNone(re.search(r"[CD]:\\", html_txt))

@@ -471,7 +471,7 @@ def publish_run_to_docs(
                 keep_names.add(src_fmf.name)
 
         top_underdog = archive.top_underdog_overall(
-            limit=9,
+            limit=10,
             min_matches_override=min_matches_override,
             dedupe_by_shape=True,
         )

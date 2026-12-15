@@ -339,7 +339,7 @@ def _export_champions(
         min_matches_override=min_matches_override,
     )
     top_underdog = archive.top_underdog_overall(
-        limit=9,
+        limit=10,
         min_matches_override=min_matches_override,
         dedupe_by_shape=True,
     )
