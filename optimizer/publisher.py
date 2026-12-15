@@ -470,6 +470,26 @@ def publish_run_to_docs(
                 exported_for_docs[gid] = dst_fmf
                 keep_names.add(src_fmf.name)
 
+        top_underdog = archive.top_underdog_overall(
+            limit=9,
+            min_matches_override=min_matches_override,
+            dedupe_by_shape=True,
+        )
+        for rank, (gid, _, _) in enumerate(top_underdog, 1):
+            if gid in exported_for_docs:
+                continue
+            src_fmf = _match_exported_fmf(
+                run_exports_dir,
+                gid,
+                expected_niche_key=f"underdog_top{rank}",
+                expected_shape_label=archive.genomes[gid].shape_label,
+            )
+            if src_fmf is not None:
+                dst_fmf = docs_exports_dir / src_fmf.name
+                _atomic_copy_bytes(src_fmf.read_bytes(), dst_fmf)
+                exported_for_docs[gid] = dst_fmf
+                keep_names.add(src_fmf.name)
+
         for stale in docs_exports_dir.glob("*.fmf"):
             if stale.name not in keep_names:
                 stale.unlink(missing_ok=True)

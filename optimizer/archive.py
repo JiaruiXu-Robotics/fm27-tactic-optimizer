@@ -398,6 +398,57 @@ class OptimizerArchive:
                 )
         return selected
 
+    def top_underdog_overall(
+        self,
+        limit: int = 9,
+        *,
+        min_matches_override: int | None = None,
+        dedupe_by_shape: bool = True,
+    ) -> list[tuple[str, float, TacticStats]]:
+        """Return ranked underdog_overall leaderboard using the same tier-floor math as compute_niches."""
+        lim = max(0, int(limit))
+        if lim == 0 or not self.genomes:
+            return []
+        spec = PRIMARY_UNDERDOG_NICHES[0]
+        req_matches = min_matches_override if min_matches_override is not None else spec.min_matches
+        max_underdog_matches = max((len(self.rows_for(gid, "underdog")) for gid in self.genomes), default=0)
+        tier_floor = req_matches
+        if max_underdog_matches >= 24:
+            tier_floor = max(req_matches, min(180, int(max_underdog_matches * 0.45)))
+
+        primary: list[tuple[str, float, TacticStats]] = []
+        fallback: list[tuple[str, float, TacticStats]] = []
+        for gid, g in self.genomes.items():
+            if not spec.eligible(g):
+                continue
+            rows = self.rows_for(gid, spec.tier)
+            n = len(rows)
+            if n < req_matches:
+                continue
+            st = aggregate_matches(rows)
+            sc = spec.objective(st)
+            entry = (gid, sc, st)
+            if n >= tier_floor:
+                primary.append(entry)
+            else:
+                fallback.append(entry)
+
+        primary.sort(key=lambda item: (item[1], item[2].matches, item[0]), reverse=True)
+        fallback.sort(key=lambda item: (item[1], item[2].matches, item[0]), reverse=True)
+
+        results: list[tuple[str, float, TacticStats]] = []
+        seen_shapes: set[str] = set()
+        for gid, sc, st in primary + fallback:
+            if dedupe_by_shape:
+                shape = self.genomes[gid].shape_label
+                if shape in seen_shapes:
+                    continue
+                seen_shapes.add(shape)
+            results.append((gid, sc, st))
+            if len(results) >= lim:
+                break
+        return results
+
     def best_by_opponent_formation(
         self,
         candidate_gids: Sequence[str],

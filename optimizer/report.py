@@ -11,6 +11,9 @@ from typing import Any, Mapping, Sequence
 import optimizer.scoring as _scoring_mod
 if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
     _scoring_mod = importlib.reload(_scoring_mod)
+import optimizer.archive as _archive_mod
+if not hasattr(_archive_mod.OptimizerArchive, "top_underdog_overall"):
+    _archive_mod = importlib.reload(_archive_mod)
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 import optimizer.genome as _genome_mod
 if getattr(_genome_mod, "FORMATION_LABEL_VERSION", 0) < 2 or not hasattr(_genome_mod, "compute_formation_coverage_stats"):
@@ -145,6 +148,30 @@ def generate_reports(
         )
 
     best_vs_form = archive.best_by_opponent_formation(unique_gids, tier="underdog", min_matches_per_formation=1)
+    top_underdog = archive.top_underdog_overall(
+        limit=9,
+        min_matches_override=min_matches_override,
+        dedupe_by_shape=True,
+    )
+    top_runners: list[dict[str, Any]] = []
+    for rank, (gid, score, u_st) in enumerate(top_underdog[1:], 2):
+        g = archive.genomes[gid]
+        comp = g.complexity()
+        e_st = archive.stats_for(gid, "even")
+        f_st = archive.stats_for(gid, "favourite")
+        top_runners.append(
+            {
+                "rank": rank,
+                "gid": gid,
+                "genome": g,
+                "score": score,
+                "comp": comp,
+                "u": u_st,
+                "e": e_st,
+                "f": f_st,
+                "export_path": exported_files.get(gid),
+            }
+        )
     cov = _genome_mod.compute_formation_coverage_stats(list(archive.genomes.values()))
 
     family_rows: list[dict[str, Any]] = []
@@ -206,8 +233,8 @@ def generate_reports(
     md_lines.append("")
     md_lines.append("## 一、多情境冠军矩阵（重点：低 CA 越级以弱胜强）")
     md_lines.append("")
-    has_even = any(r["e"].matches > 0 for r in champ_rows)
-    has_fav = any(r["f"].matches > 0 for r in champ_rows)
+    has_even = any(r["e"].matches > 0 for r in champ_rows) or any(r["e"].matches > 0 for r in top_runners)
+    has_fav = any(r["f"].matches > 0 for r in champ_rows) or any(r["f"].matches > 0 for r in top_runners)
 
     md_headers = [
         "情境定位",
@@ -260,6 +287,27 @@ def generate_reports(
         cells.extend([f"{g.phase_shift_count} 人", f"{row['comp'].team_raw}/49", exp_cell])
         md_lines.append("| " + " | ".join(cells) + " |")
     md_lines.append("")
+
+    if len(top_underdog) >= 2:
+        md_lines.append(f"### 弱队越级总榜 TOP {len(top_underdog)}（同双阶段阵型取最强版本）")
+        md_lines.append("")
+        md_lines.append(
+            "| 排名 | 阵型变化 (有球→无球) | ID | 综合分 | 弱队场均得分 | 胜率 | 场均进/失球 | 换位 / 复杂度 | 导出文件 |"
+        )
+        md_lines.append("|---:|---|---|---:|---:|---:|---|---|---|")
+        for rank, (gid, _, u_st) in enumerate(top_underdog, 1):
+            g = archive.genomes[gid]
+            comp = g.complexity()
+            exp_p = exported_files.get(gid)
+            exp_name = exp_p.name if exp_p else "-"
+            exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
+            md_lines.append(
+                f"| #{rank} | `{g.shape_label}` | `{gid[:8]}` | **{u_st.composite_score:.3f}** | "
+                f"{u_st.ppg:.2f} 分 (±{u_st.ppg_ci95:.2f}, {u_st.matches}场) | {u_st.win_rate*100:.1f}% | "
+                f"{u_st.gf_pg:.2f}/{u_st.ga_pg:.2f} (预期 {u_st.xgf_pg:.2f}/{u_st.xga_pg:.2f}) | "
+                f"{g.phase_shift_count} 人 / {comp.team_raw}/49 | {exp_cell} |"
+            )
+        md_lines.append("")
 
     if best_vs_form:
         md_lines.append("## 二、AI 常见阵型对位克制表（弱队越级环境）")
@@ -370,6 +418,9 @@ def generate_reports(
 
     # Build clean standalone HTML version
     esc = html.escape
+    even_th = '<th title="双方阵容能力相近时的场均拿分">均势场均得分</th>' if has_even else ""
+    fav_th = '<th title="我方强于对手破大巴时的场均拿分">强队场均得分</th>' if has_fav else ""
+    total_cols = 8 + (1 if has_even else 0) + (1 if has_fav else 0)
     html_rows = []
     for row in champ_rows:
         u = row["u"]
@@ -402,6 +453,50 @@ def generate_reports(
             f"<td>换位 {g.phase_shift_count} 人 / 复杂度 {row['comp'].team_raw}/49</td>"
             f"<td>{exp_td}</td></tr>"
         )
+        if row["spec"].key == "underdog_overall" and top_runners:
+            runner_trs = []
+            for tr in top_runners:
+                tu = tr["u"]
+                te = tr["e"]
+                tf = tr["f"]
+                tg = tr["genome"]
+                tgid = tr["gid"]
+                tcomp = tr["comp"]
+                texp_name = tr["export_path"].name if tr["export_path"] else ""
+                if texp_name:
+                    texp_td = (
+                        f'<a class="dl-btn" href="{esc(prefix + texp_name)}" download>下载 .fmf</a>'
+                        f"<br><small><code>{esc(texp_name)}</code></small>"
+                    )
+                else:
+                    texp_td = "<span class='muted'>待同步</span>" if public_mode else "-"
+                teven_td = f"<td>{f'{te.ppg:.2f} 分 ({te.matches}场)' if te.matches else '待补测'}</td>" if has_even else ""
+                tfav_td = f"<td>{f'{tf.ppg:.2f} 分 ({tf.matches}场)' if tf.matches else '待补测'}</td>" if has_fav else ""
+                tw_html = f" · 短板 {esc(tu.worst_form_label)} {tu.worst_form_score:.2f}" if tu.worst_form_label else ""
+                pill_cls = f"rank-{tr['rank']}" if tr["rank"] in (2, 3) else "rank-n"
+                runner_trs.append(
+                    f"<tr>"
+                    f"<td><span class='rank-pill {pill_cls}'>#{tr['rank']}</span></td>"
+                    f"<td><code>{esc(tg.shape_label)}</code><br><small><code>{esc(tgid[:8])}</code></small></td>"
+                    f"<td><b>{tu.composite_score:.3f}</b><br><small>校准预期 {tu.cal_xpts:.2f}{tw_html}</small></td>"
+                    f"<td><b>{tu.ppg:.2f} 分/场</b> (±{tu.ppg_ci95:.2f})<br><small>实测 {tu.matches} 场 · 折合38轮≈{round(tu.ppg * 38)}分 · 预期 {tu.xpts:.2f} 分</small></td>"
+                    f"<td>{tu.win_rate*100:.1f}%</td>"
+                    f"<td>{tu.gf_pg:.2f} / {tu.ga_pg:.2f}<br><small>预期进/失球 {tu.xgf_pg:.2f} / {tu.xga_pg:.2f}</small></td>"
+                    f"{teven_td}{tfav_td}"
+                    f"<td>换位 {tg.phase_shift_count} 人 / 复杂度 {tcomp.team_raw}/49</td>"
+                    f"<td>{texp_td}</td>"
+                    f"</tr>"
+                )
+            max_rank = top_runners[-1]["rank"]
+            html_rows.append(
+                f"<tr class='top-rank-row'><td colspan='{total_cols}'>"
+                f"<details class='rank-details'>"
+                f"<summary>展开弱队越级总榜 第 2 ~ {max_rank} 名（同双阶段阵型仅保留最强版本 · 均附 .fmf 下载）</summary>"
+                f"<div class='rank-table-wrap'><table class='rank-subtable'>"
+                f"<thead><tr><th>排名</th><th>阵型变化</th><th>综合分</th><th>弱队场均得分 (误差)</th><th>胜率</th><th>场均进 / 失球</th>{even_th}{fav_th}<th>无球换位 / 复杂度</th><th>战术文件</th></tr></thead>"
+                f"<tbody>{''.join(runner_trs)}</tbody>"
+                f"</table></div></details></td></tr>"
+            )
 
     opp_rows = []
     for form, (gid, st) in best_vs_form.items():
@@ -515,9 +610,6 @@ def generate_reports(
             "</div>"
         )
 
-    even_th = '<th title="双方阵容能力相近时的场均拿分">均势场均得分</th>' if has_even else ""
-    fav_th = '<th title="我方强于对手破大巴时的场均拿分">强队场均得分</th>' if has_fav else ""
-
     html_doc = f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -567,6 +659,19 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 .ti-active b{{color:#0f172a;font-weight:600}}
 .ti-active span{{color:#1d4ed8;font-weight:600;background:#eff6ff;border:1px solid #bfdbfe;padding:1px 6px;border-radius:4px}}
 .ti-default b,.ti-default span{{color:#475569}}
+.top-rank-row>td{{padding:8px 12px 12px;background:#f8fafc;border-bottom:1px solid #cbd5e1}}
+.top-rank-row:hover>td{{background:#f8fafc}}
+.rank-details{{margin:0;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px}}
+.rank-details summary{{cursor:pointer;color:#1e3a8a;font-size:13.5px;font-weight:600;user-select:none}}
+.rank-details summary:hover{{color:#1d4ed8}}
+.rank-table-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:10px;border:1px solid #cbd5e1;border-radius:8px;background:#ffffff}}
+.rank-subtable{{width:100%;min-width:640px;border-collapse:collapse;background:#ffffff}}
+.rank-subtable th{{background:#f1f5f9;color:#0f172a;font-size:12.5px;padding:8px 10px}}
+.rank-subtable td{{font-size:13px;padding:8px 10px;color:#1e293b}}
+.rank-pill{{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12.5px;font-weight:700;border:1px solid #cbd5e1;background:#f8fafc;color:#334155}}
+.rank-pill.rank-2{{background:#e2e8f0;border-color:#cbd5e1;color:#0f172a}}
+.rank-pill.rank-3{{background:#fef3c7;border-color:#fde68a;color:#92400e}}
+.rank-pill.rank-n{{background:#f8fafc;border-color:#cbd5e1;color:#334155}}
 .muted,small{{color:#334155;font-size:12.5px;line-height:1.45}}
 </style>
 </head>

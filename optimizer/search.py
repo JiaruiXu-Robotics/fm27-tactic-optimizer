@@ -269,6 +269,7 @@ def _evaluate_missing(
     label: str,
     cooldown_seconds: float = 0.0,
     restart_flag: Path | None = None,
+    checkpoint_fn: Callable[[], Any] | None = None,
 ) -> int:
     flag_path = Path(restart_flag) if restart_flag is not None else (Path(work_dir).parent / RESTART_FLAG_NAME)
     if flag_path.is_file():
@@ -312,6 +313,8 @@ def _evaluate_missing(
         )
         if flag_path.is_file():
             raise _HotRestartRequested(str(flag_path))
+        if checkpoint_fn is not None:
+            checkpoint_fn()
         time.sleep(cooldown)
     dt_all = time.perf_counter() - t_all
     print(f"[{label}] 分批全部完成 {total_recorded} 场，总耗时 {dt_all:.1f}s", flush=True)
@@ -335,11 +338,22 @@ def _export_champions(
         PRIMARY_UNDERDOG_NICHES + MULTI_TIER_NICHES,
         min_matches_override=min_matches_override,
     )
+    top_underdog = archive.top_underdog_overall(
+        limit=9,
+        min_matches_override=min_matches_override,
+        dedupe_by_shape=True,
+    )
+    export_targets: list[tuple[str, str]] = [(niche_key, gid) for niche_key, (gid, _, _) in niches.items()]
+    for rank, (gid, _, _) in enumerate(top_underdog, 1):
+        export_targets.append((f"underdog_top{rank}", gid))
+
     exported: dict[str, Path] = {}
+    attempted: set[str] = set()
     cache = exported_cache if exported_cache is not None else {}
-    for niche_key, (gid, _, _) in niches.items():
-        if gid in exported:
+    for niche_key, gid in export_targets:
+        if gid in attempted:
             continue
+        attempted.add(gid)
         genome = archive.genomes[gid]
         safe_shape = genome.shape_label.replace(" -> ", "_to_").replace(" ", "")
         filename = f"FM27_{niche_key}_{safe_shape}_{gid[:8]}.fmf"
@@ -555,6 +569,7 @@ def _run_evolution_generation(
     stage1_min_matches: int,
     allow_s2b: bool,
     cooldown_seconds: float = 0.0,
+    checkpoint_fn: Callable[[], Any] | None = None,
 ) -> None:
     """Run one MAP-Elites generation with systematic formation sweeping, diverse elites, and Successive Halving."""
     niches = archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=stage1_min_matches)
@@ -664,6 +679,7 @@ def _run_evolution_generation(
         work_dir,
         f"Phase2-G{gen}-S1",
         cooldown_seconds=cooldown_seconds,
+        checkpoint_fn=checkpoint_fn,
     )
 
     ranked_off = _rank_gids(archive, off_gids)
@@ -708,6 +724,7 @@ def _run_evolution_generation(
         work_dir,
         f"Phase2-G{gen}-S2",
         cooldown_seconds=cooldown_seconds,
+        checkpoint_fn=checkpoint_fn,
     )
     if allow_s2b and len(sched_s2b) > len(sched_s2):
         top_p = _rank_gids(archive, promising)[: max(1, len(promising) // 2)]
@@ -720,6 +737,7 @@ def _run_evolution_generation(
             work_dir,
             f"Phase2-G{gen}-S2b",
             cooldown_seconds=cooldown_seconds,
+            checkpoint_fn=checkpoint_fn,
         )
 
 
@@ -798,6 +816,7 @@ def rescue_historical_gems(
                 work_dir,
                 "GemRescue-S2",
                 cooldown_seconds=cooldown_seconds,
+                checkpoint_fn=checkpoint_fn,
             )
             checkpoint_fn()
 
@@ -855,6 +874,7 @@ def rescue_historical_gems(
                 work_dir,
                 "GemRescue-S2b",
                 cooldown_seconds=cooldown_seconds,
+                checkpoint_fn=checkpoint_fn,
             )
             checkpoint_fn()
 
@@ -923,6 +943,7 @@ def _backfill_promising_candidates(
         work_dir,
         f"Cycle{cycle_idx}-BackfillPromising",
         cooldown_seconds=cooldown_seconds,
+        checkpoint_fn=checkpoint_fn,
     )
     checkpoint_fn()
     return promote_gids
@@ -1035,6 +1056,7 @@ def run_multi_round_refinement(
                     work_dir,
                     f"{stage_tag}-{spec.key}-C{cycle_idx}R{rnd}",
                     cooldown_seconds=cooldown_seconds,
+                    checkpoint_fn=checkpoint_fn,
                 )
 
                 screen_seeds = {s["seed"] for s in sched_screen}
@@ -1061,6 +1083,7 @@ def run_multi_round_refinement(
                     work_dir,
                     f"{stage_tag}-{spec.key}-C{cycle_idx}R{rnd}-Confirm",
                     cooldown_seconds=cooldown_seconds,
+                    checkpoint_fn=checkpoint_fn,
                 )
                 confirm_seeds = {s["seed"] for s in sched_confirm}
                 all_seeds = screen_seeds | confirm_seeds
@@ -1114,6 +1137,7 @@ def run_multi_round_refinement(
                     work_dir,
                     f"{stage_tag}-{spec.key}-C{cycle_idx}-Backfill",
                     cooldown_seconds=cooldown_seconds,
+                    checkpoint_fn=checkpoint_fn,
                 )
                 checkpoint_fn()
 
@@ -1250,6 +1274,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
             work_dir,
             "Phase1-S1",
             cooldown_seconds=cooldown_sec,
+            checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
         )
         ranked_s1 = _rank_gids(archive, seed_gids)
         top_k_s2 = max(2, len(ranked_s1) // 3)
@@ -1275,6 +1300,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                 work_dir,
                 "Phase1-S2",
                 cooldown_seconds=cooldown_sec,
+                checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
             )
         if eff_s2b > eff_s2 and not budget_exhausted(0.75):
             adv_s2b = _rank_gids(archive, adv_s2)[: max(2, len(adv_s2) // 2)]
@@ -1287,10 +1313,11 @@ def run_optimization(args: argparse.Namespace) -> Path:
                 work_dir,
                 "Phase1-S2b",
                 cooldown_seconds=cooldown_sec,
+                checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
             )
 
         archive.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=eff_s1)
-        checkpointer.maybe_publish(force=False)
+        checkpointer.maybe_publish(force=bool(args.resume and archive.total_matches() > 0))
 
         if cfg.name == "marathon":
             # ---------------- MARATHON CYCLIC ENGINE ----------------
@@ -1347,6 +1374,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                         stage1_min_matches=eff_s1,
                         allow_s2b=not budget_exhausted(0.85),
                         cooldown_seconds=cooldown_sec,
+                        checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
                     )
                     archive.set_meta("last_generation", gen_idx)
                     checkpointer.maybe_publish(force=False)
@@ -1391,6 +1419,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                             work_dir,
                             f"Cycle{cycle_idx}-{tier}",
                             cooldown_seconds=cooldown_sec,
+                            checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
                         )
 
                 archive.set_meta("last_cycle", cycle_idx)
@@ -1420,6 +1449,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                     stage1_min_matches=eff_s1,
                     allow_s2b=not budget_exhausted(0.65),
                     cooldown_seconds=cooldown_sec,
+                    checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
                 )
                 archive.set_meta("last_generation", gen)
                 checkpointer.maybe_publish(force=False)
@@ -1465,6 +1495,7 @@ def run_optimization(args: argparse.Namespace) -> Path:
                 work_dir,
                 f"Final-{tier}",
                 cooldown_seconds=cooldown_sec,
+                checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
             )
 
         checkpointer.maybe_publish(force=True, status="已完成")

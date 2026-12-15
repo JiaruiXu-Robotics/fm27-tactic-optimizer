@@ -2227,6 +2227,151 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(calls, 1)
 
+    def test_top_underdog_overall_leaderboard_export_and_expandable_html(self) -> None:
+        import re
+        from optimizer.genome import build_fair_formation_candidate, enumerate_symmetric_formations
+
+        rng = random.Random(202612)
+        pool = enumerate_symmetric_formations()["realistic_oop"]
+        rng_forms = []
+        seen_labels: set[str] = set()
+        for pos in pool:
+            cand = build_fair_formation_candidate(pos, pos, self.domain, rng)
+            if cand.shape_label not in seen_labels:
+                seen_labels.add(cand.shape_label)
+                rng_forms.append(cand)
+            if len(rng_forms) >= 10:
+                break
+        self.assertEqual(len(rng_forms), 10)
+
+        g0 = rng_forms[0]
+        alt_mentality = 3 if g0.mentality != 3 else 5
+        g0_clone = TacticGenome(
+            mentality=alt_mentality,
+            instructions=dict(g0.instructions),
+            ip_cells=g0.ip_cells,
+            oop_cells=g0.oop_cells,
+        )
+        self.assertEqual(g0_clone.shape_label, g0.shape_label)
+        self.assertNotEqual(g0_clone.genome_id, g0.genome_id)
+
+        class _MockTopExportBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+
+            def export_fmf(self, genome: TacticGenome, out_path: Path, name: str) -> dict[str, bool]:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b"FMF_TOP9_OK")
+                return {"native_roundtrip_verified": True}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            run_dir = tmp_path / "run"
+            docs_dir = tmp_path / "docs"
+            run_dir.mkdir(parents=True)
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+
+            gids: list[str] = []
+            for idx, g in enumerate(rng_forms):
+                gid = arch.register_genome(g, "sweep_oop", 1)
+                gids.append(gid)
+                wins = max(0, 20 - idx * 2)
+                xg_f = 2.4 - idx * 0.14
+                xg_a = 0.7 + idx * 0.08
+                arch.record_matches(
+                    [
+                        {
+                            "genome_id": gid,
+                            "tier": "underdog",
+                            "opponent_id": f"opp{j % 12}",
+                            "opponent_formation": f"Opp_{j % 6}",
+                            "venue": "H" if j % 2 == 0 else "A",
+                            "seed": 5000 + j,
+                            "goals_for": 2 if j < wins else 0,
+                            "goals_against": 1,
+                            "xg_for": xg_f,
+                            "xg_against": xg_a,
+                            "shots_for": 14,
+                            "shots_against": 8,
+                            "possession_for": 0.54,
+                            "native_elapsed_s": 0.01,
+                        }
+                        for j in range(24)
+                    ]
+                )
+
+            clone_gid = arch.register_genome(g0_clone, "refine_clone", 2)
+            arch.record_matches(
+                [
+                    {
+                        "genome_id": clone_gid,
+                        "tier": "underdog",
+                        "opponent_id": f"opp{j % 12}",
+                        "opponent_formation": f"Opp_{j % 6}",
+                        "venue": "H" if j % 2 == 0 else "A",
+                        "seed": 5000 + j,
+                        "goals_for": 2 if j < 19 else 0,
+                        "goals_against": 1,
+                        "xg_for": 2.35,
+                        "xg_against": 0.72,
+                        "shots_for": 14,
+                        "shots_against": 8,
+                        "possession_for": 0.54,
+                        "native_elapsed_s": 0.01,
+                    }
+                    for j in range(24)
+                ]
+            )
+
+            niches = arch.compute_niches(PRIMARY_UNDERDOG_NICHES, min_matches_override=8)
+            top9 = arch.top_underdog_overall(limit=9, min_matches_override=8, dedupe_by_shape=True)
+            self.assertEqual(len(top9), 9)
+            self.assertEqual(top9[0][0], niches["underdog_overall"][0])
+            self.assertEqual(top9[0][0], gids[0])
+            top9_gids = [item[0] for item in top9]
+            self.assertNotIn(clone_gid, top9_gids)
+            for i in range(8):
+                self.assertGreaterEqual(top9[i][1], top9[i + 1][1])
+
+            exported = _export_champions(
+                _MockTopExportBridge(self.domain),
+                arch,
+                run_dir / "exports",
+                min_matches_override=8,
+            )
+            for gid in top9_gids:
+                self.assertIn(gid, exported)
+                self.assertTrue(exported[gid].is_file())
+            self.assertTrue(exported[top9_gids[0]].name.startswith("FM27_underdog_overall_"))
+            arch.close()
+
+            pub = publish_run_to_docs(
+                run_dir,
+                docs_dir,
+                catalog_path=CATALOG_PATH,
+                git_push=False,
+                min_matches_override=8,
+            )
+            self.assertGreaterEqual(pub["exported_fmf_count"], 9)
+            for gid in top9_gids:
+                self.assertTrue((docs_dir / "exports" / exported[gid].name).is_file())
+
+            html_txt = (docs_dir / "index.html").read_text(encoding="utf8")
+            md_txt = (docs_dir / "report.md").read_text(encoding="utf8")
+            self.assertIn("<details class='rank-details'>", html_txt)
+            self.assertIn("展开弱队越级总榜 第 2 ~ 9 名", html_txt)
+            for r in range(2, 10):
+                self.assertIn(f">{'#'}{r}</span>", html_txt)
+                self.assertIn(f"| #{r} |", md_txt)
+            for gid in top9_gids[1:]:
+                self.assertIn(exported[gid].name, html_txt)
+                self.assertIn(exported[gid].name, md_txt)
+            self.assertIn("### 弱队越级总榜 TOP 9", md_txt)
+            self.assertNotIn("#94a3b8", html_txt)
+            self.assertNotIn("#64748b", html_txt)
+            self.assertIsNone(re.search(r"[CD]:\\", html_txt))
+            self.assertIsNone(re.search(r"[CD]:\\", md_txt))
+
 
 if __name__ == "__main__":
     unittest.main()
