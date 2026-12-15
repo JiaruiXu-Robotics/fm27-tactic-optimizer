@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib
 import os
 from pathlib import Path
@@ -47,6 +48,91 @@ def _disable_console_quick_edit() -> bool:
         return bool(kernel32.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080))
     except Exception:
         return False
+
+
+def _is_process_alive(pid: int) -> bool:
+    """Return True if a process with the given PID appears to still be running."""
+    if int(pid or 0) <= 0:
+        return False
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            code = wintypes.DWORD(0)
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return bool(ok and code.value == STILL_ACTIVE)
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return True
+
+
+def _emit_log(msg: str, log_file: Path | None) -> None:
+    """Print log line safely (even in hidden window mode) and optionally append to UTF-8 log file."""
+    try:
+        print(msg, flush=True)
+    except (OSError, ValueError):
+        pass
+    if log_file is not None:
+        log_path = Path(log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf8") as fh:
+            fh.write(f"{msg}\n")
+
+
+def _check_stop_reason(parent_pid: int, stop_file: Path | None) -> str | None:
+    """Return shutdown reason if stop marker exists or monitored parent process exited."""
+    if stop_file is not None:
+        stop_path = Path(stop_file)
+        if stop_path.exists():
+            stop_path.unlink(missing_ok=True)
+            return "stop_file"
+    if int(parent_pid or 0) > 0 and not _is_process_alive(int(parent_pid)):
+        return "parent_exited"
+    return None
+
+
+def _wait_with_lifecycle(
+    interval_sec: float,
+    *,
+    parent_pid: int = 0,
+    stop_file: Path | None = None,
+    poll_sec: float = 1.0,
+) -> str | None:
+    """Sleep up to interval_sec while polling stop_file and parent_pid when configured."""
+    if int(parent_pid or 0) <= 0 and stop_file is None:
+        time.sleep(interval_sec)
+        return None
+    deadline = time.monotonic() + max(0.0, float(interval_sec))
+    step = max(0.1, float(poll_sec))
+    while True:
+        reason = _check_stop_reason(parent_pid, stop_file)
+        if reason is not None:
+            return reason
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            break
+        time.sleep(min(step, remaining))
+    return _check_stop_reason(parent_pid, stop_file)
 
 
 def _git_cmd(args: Sequence[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[bytes]:
@@ -119,6 +205,91 @@ def _has_unpushed_commits(repo_root: Path) -> bool:
         return count > 0
     except Exception:
         return False
+
+
+def _is_process_alive(pid: int) -> bool:
+    """Return True if a process with the given PID appears to still be running."""
+    if int(pid or 0) <= 0:
+        return False
+    if sys.platform == "win32":
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_ACCESS_DENIED = 5
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            code = wintypes.DWORD(0)
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return bool(ok and code.value == STILL_ACTIVE)
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return True
+
+
+def _emit_log(msg: str, log_file: Path | None) -> None:
+    """Print log line safely (even in hidden window mode) and optionally append to UTF-8 log file."""
+    try:
+        print(msg, flush=True)
+    except (OSError, ValueError):
+        pass
+    if log_file is not None:
+        log_path = Path(log_file)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf8") as fh:
+            fh.write(f"{msg}\n")
+
+
+def _check_stop_reason(parent_pid: int, stop_file: Path | None) -> str | None:
+    """Return shutdown reason if stop marker exists or monitored parent process exited."""
+    if stop_file is not None:
+        stop_path = Path(stop_file)
+        if stop_path.exists():
+            stop_path.unlink(missing_ok=True)
+            return "stop_file"
+    if int(parent_pid or 0) > 0 and not _is_process_alive(int(parent_pid)):
+        return "parent_exited"
+    return None
+
+
+def _wait_with_lifecycle(
+    interval_sec: float,
+    *,
+    parent_pid: int = 0,
+    stop_file: Path | None = None,
+    poll_sec: float = 1.0,
+) -> str | None:
+    """Sleep up to interval_sec while polling stop_file and parent_pid when configured."""
+    if int(parent_pid or 0) <= 0 and stop_file is None:
+        time.sleep(interval_sec)
+        return None
+    deadline = time.monotonic() + max(0.0, float(interval_sec))
+    step = max(0.1, float(poll_sec))
+    while True:
+        reason = _check_stop_reason(parent_pid, stop_file)
+        if reason is not None:
+            return reason
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            break
+        time.sleep(min(step, remaining))
+    return _check_stop_reason(parent_pid, stop_file)
 
 
 def _git_push_with_fallback(repo_root: Path, timeout: int = 60) -> tuple[bool, str]:
@@ -425,6 +596,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=0.0,
         help="定时同步周期（分钟）；0 表示执行一次后立即退出",
     )
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=0,
+        help="父守护进程 PID；父进程退出时自动优雅退出",
+    )
+    parser.add_argument(
+        "--stop-file",
+        type=Path,
+        default=None,
+        help="优雅退出标记文件路径；检测到该文件时删除并退出",
+    )
+    parser.add_argument(
+        "--log-file",
+        type=Path,
+        default=None,
+        help="同步日志文件路径（UTF-8 追加写入）",
+    )
     return parser.parse_args(argv)
 
 
@@ -433,8 +622,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     _disable_console_quick_edit()
     interval_sec = max(0.0, float(args.watch_minutes) * 60.0)
+    parent_pid = int(getattr(args, "parent_pid", 0) or 0)
+    stop_file = getattr(args, "stop_file", None)
+    log_file = getattr(args, "log_file", None)
+    if interval_sec > 0.0 and (parent_pid > 0 or stop_file is not None or log_file is not None):
+        start_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        _emit_log(
+            f"[Publish {start_str}] 联动网页同步已启动 (周期={args.watch_minutes:g} 分钟, parent_pid={parent_pid or 'none'})",
+            log_file,
+        )
     try:
         while True:
+            reason = _check_stop_reason(parent_pid, stop_file)
+            if reason is not None:
+                stop_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                reason_desc = "收到停止信号" if reason == "stop_file" else "检测到父守护进程已退出"
+                _emit_log(f"[Publish {stop_str}] {reason_desc} ({reason})，安全退出自动同步。", log_file)
+                break
+            sleep_sec = interval_sec
             try:
                 if interval_sec > 0.0:
                     scoring_mod = importlib.reload(scoring_mod)
@@ -456,19 +661,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if res["git_message"]:
                     msg += f" | {res['git_message']}"
-                print(msg, flush=True)
+                _emit_log(msg, log_file)
             except KeyboardInterrupt:
                 raise
+            except FileNotFoundError as exc:
+                if interval_sec <= 0.0:
+                    raise
+                sleep_sec = min(15.0, interval_sec)
+                now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                _emit_log(
+                    f"[Publish {now_str}] 等待数据文件就绪 ({exc})，将在 {sleep_sec:.0f}s 后重试",
+                    log_file,
+                )
             except Exception as exc:
                 if interval_sec <= 0.0:
                     raise
                 now_str = time.strftime("%Y-%m-%d %H:%M:%S")
-                print(f"[Publish {now_str}] 本轮同步异常 ({exc})，将在 {interval_sec:.0f}s 后重试", flush=True)
+                _emit_log(f"[Publish {now_str}] 本轮同步异常 ({exc})，将在 {interval_sec:.0f}s 后重试", log_file)
             if interval_sec <= 0.0:
                 break
-            time.sleep(interval_sec)
+            reason = _wait_with_lifecycle(sleep_sec, parent_pid=parent_pid, stop_file=stop_file)
+            if reason is not None:
+                stop_str = time.strftime("%Y-%m-%d %H:%M:%S")
+                reason_desc = "收到停止信号" if reason == "stop_file" else "检测到父守护进程已退出"
+                _emit_log(f"[Publish {stop_str}] {reason_desc} ({reason})，安全退出自动同步。", log_file)
+                break
     except KeyboardInterrupt:
-        print("\n[Publish] 收到 Ctrl+C，已停止自动同步。", flush=True)
+        _emit_log("\n[Publish] 收到 Ctrl+C，已停止自动同步。", log_file)
     return 0
 
 

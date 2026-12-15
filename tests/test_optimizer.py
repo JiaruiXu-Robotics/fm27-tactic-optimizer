@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import math
+import os
 from pathlib import Path
 import random
 import sqlite3
@@ -41,6 +42,7 @@ from optimizer.genome import (
 )
 from optimizer.publisher import (
     _git_push_with_fallback,
+    _is_process_alive,
     _match_exported_fmf,
     _parse_windows_proxy_server,
     main as publisher_main,
@@ -2143,6 +2145,87 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             rc = publisher_main(["--run-dir", "runs/x", "--watch-minutes", "15", "--git-push"])
         self.assertEqual(rc, 0)
         self.assertEqual(calls, 2)
+
+    def test_is_process_alive_current_and_invalid_pid(self) -> None:
+        self.assertTrue(_is_process_alive(os.getpid()))
+        self.assertFalse(_is_process_alive(0))
+        self.assertFalse(_is_process_alive(-1))
+
+    def test_publisher_watch_loop_stops_on_stop_file_and_writes_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            stop_file = tmp_path / ".sync_stop_requested"
+            log_file = tmp_path / "live_sync.log"
+            calls = 0
+
+            def fake_publish(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                stop_file.write_text("stop", encoding="utf8")
+                return {
+                    "total_matches": 120,
+                    "total_genomes": 12,
+                    "exported_fmf_count": 3,
+                    "html_path": tmp_path / "index.html",
+                    "git_message": "ok",
+                }
+
+            with (
+                patch("optimizer.publisher.publish_run_to_docs", side_effect=fake_publish),
+                patch("optimizer.publisher._disable_console_quick_edit", return_value=False),
+            ):
+                rc = publisher_main(
+                    [
+                        "--run-dir",
+                        str(tmp_path),
+                        "--watch-minutes",
+                        "15",
+                        "--stop-file",
+                        str(stop_file),
+                        "--log-file",
+                        str(log_file),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(calls, 1)
+            self.assertFalse(stop_file.exists())
+            log_txt = log_file.read_text(encoding="utf8")
+            self.assertIn("[Publish", log_txt)
+            self.assertIn("场次=120", log_txt)
+            self.assertIn("收到停止信号", log_txt)
+
+    def test_publisher_watch_loop_stops_when_parent_pid_exits(self) -> None:
+        calls = 0
+
+        def fake_publish(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return {
+                "total_matches": 240,
+                "total_genomes": 24,
+                "exported_fmf_count": 4,
+                "html_path": Path("docs/index.html"),
+                "git_message": "ok",
+            }
+
+        with (
+            patch("optimizer.publisher.publish_run_to_docs", side_effect=fake_publish),
+            patch("optimizer.publisher._disable_console_quick_edit", return_value=False),
+            patch("optimizer.publisher.time.sleep", return_value=None),
+            patch("optimizer.publisher._is_process_alive", side_effect=[True, False]),
+        ):
+            rc = publisher_main(
+                [
+                    "--run-dir",
+                    "runs/x",
+                    "--watch-minutes",
+                    "15",
+                    "--parent-pid",
+                    "999999",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, 1)
 
 
 if __name__ == "__main__":

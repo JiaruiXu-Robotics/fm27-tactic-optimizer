@@ -48,28 +48,35 @@
 
 ## 快速开始
 
-### 1. 启动温和长跑马拉松（低优先级 + 冷却防过热，无上限随时 `Ctrl+C`）
+### 1. 一键启动马拉松 + 自动网页同步（推荐）
+默认以 2 核低优先级 + 8 秒分批冷却无损断点续跑，并自动联动后台每 15 分钟刷新并推送 GitHub Pages 公开看板（加 `-NoSync` 可关闭联动同步；按 `Ctrl+C` 同时安全停止）：
 ```powershell
-.\run_optimizer.ps1 -Mode marathon -Workers 3 -Priority low -CooldownSeconds 5 -ReportIntervalMinutes 30 -RunName fm27_marathon
+.\run_marathon_watchdog.ps1
+```
+
+也可直接调用单次运行脚本（低优先级 + 冷却防过热，无上限随时 `Ctrl+C`）：
+```powershell
+.\run_optimizer.ps1 -Mode marathon -Workers 2 -Priority low -CooldownSeconds 8 -ReportIntervalMinutes 15 -RunName fm27_marathon
 ```
 
 如电脑不在本机默认盘符安装 FM27，可通过 Python CLI 显式指定游戏目录：
 ```powershell
 .\vendor\fm-tactics-lab\.venv\Scripts\python.exe -m optimizer.search `
-  --mode marathon --workers 3 --priority low --cooldown-seconds 5 `
-  --report-interval-minutes 30 --run-name fm27_marathon `
+  --mode marathon --workers 2 --priority low --cooldown-seconds 8 `
+  --report-interval-minutes 15 --run-name fm27_marathon `
   --game-root "D:\SteamLibrary\steamapps\common\Football Manager 27"
 ```
 
 ### 2. 断点无损续跑
+`.\run_marathon_watchdog.ps1` 会自动检测历史数据库并续跑；如需手动调用主脚本：
 ```powershell
-.\run_optimizer.ps1 -Mode marathon -Workers 3 -Priority low -CooldownSeconds 5 -ReportIntervalMinutes 30 -Resume .\runs\fm27_marathon
+.\run_optimizer.ps1 -Mode marathon -Workers 2 -Priority low -CooldownSeconds 8 -ReportIntervalMinutes 15 -Resume .\runs\fm27_marathon
 ```
 
 ### 3. 开启 GitHub Pages 实时公开看板
 1. 在 GitHub 创建一个公开仓库并配置好本地 `origin` 远端与 `git config user.name` / `user.email`；
 2. 在 GitHub 仓库页面打开 **Settings → Pages → Source: Deploy from a branch → Branch: `main` / `/docs` → Save**；
-3. 另开一个 PowerShell 窗口运行并发只读同步（不打断正在跑的马拉松）：
+3. 使用上方的 `.\run_marathon_watchdog.ps1` 即默认每 15 分钟自动后台同步；如仅需单独运行同步工具，可在 PowerShell 运行并发只读同步（不打断正在跑的马拉松）：
    ```powershell
    .\sync_github_live.ps1 -RunDir .\runs\fm27_marathon -WatchMinutes 15
    ```
