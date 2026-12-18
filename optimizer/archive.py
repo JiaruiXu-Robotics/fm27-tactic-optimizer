@@ -39,10 +39,6 @@ class NicheSpec:
     min_matches: int = 8
 
 
-def _is_back4_practical(g: TacticGenome) -> bool:
-    return g.oop_defenders_count == 4 and g.phase_shift_count <= 4
-
-
 def _solid_defense_score(stats: TacticStats) -> float:
     eff_ga = 0.60 * stats.ga_pg + 0.40 * stats.xga_pg * UNDERDOG_XGA_CAL_FACTOR
     return screening_score(stats) - 0.35 * eff_ga
@@ -53,6 +49,8 @@ def _high_scoring_score(stats: TacticStats) -> float:
     return screening_score(stats) + 0.30 * eff_gf
 
 
+ARCHIVE_NICHE_VERSION = 2
+
 PRIMARY_UNDERDOG_NICHES: tuple[NicheSpec, ...] = (
     NicheSpec(
         key="underdog_overall",
@@ -60,14 +58,6 @@ PRIMARY_UNDERDOG_NICHES: tuple[NicheSpec, ...] = (
         description="低CA越级能力最强、允许大跨度攻防变阵的全局最优解",
         tier="underdog",
         eligible=lambda g: True,
-        objective=screening_score,
-    ),
-    NicheSpec(
-        key="underdog_back4_practical",
-        title="实用四后卫越级冠军（低换位）",
-        description="无球四后卫且换位<=4人，不挑双位置球员，适合多数常规班底",
-        tier="underdog",
-        eligible=_is_back4_practical,
         objective=screening_score,
     ),
     NicheSpec(

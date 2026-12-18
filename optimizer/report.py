@@ -12,7 +12,7 @@ import optimizer.scoring as _scoring_mod
 if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
     _scoring_mod = importlib.reload(_scoring_mod)
 import optimizer.archive as _archive_mod
-if not hasattr(_archive_mod.OptimizerArchive, "top_underdog_overall"):
+if getattr(_archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 2 or not hasattr(_archive_mod.OptimizerArchive, "top_underdog_overall"):
     _archive_mod = importlib.reload(_archive_mod)
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 import optimizer.genome as _genome_mod

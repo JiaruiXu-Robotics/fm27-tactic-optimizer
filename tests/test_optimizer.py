@@ -1518,17 +1518,18 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
 
     def test_primary_underdog_niches_exclude_low_complexity(self) -> None:
         keys = [spec.key for spec in PRIMARY_UNDERDOG_NICHES]
-        self.assertEqual(len(PRIMARY_UNDERDOG_NICHES), 4)
+        self.assertEqual(len(PRIMARY_UNDERDOG_NICHES), 3)
         self.assertNotIn("underdog_low_complexity", keys)
+        self.assertNotIn("underdog_back4_practical", keys)
         self.assertEqual(
             keys,
             [
                 "underdog_overall",
-                "underdog_back4_practical",
                 "underdog_solid_defense",
                 "underdog_high_scoring",
             ],
         )
+        self.assertEqual(MODE_PRESETS["marathon"].refine_niches, 3)
 
     def test_symmetric_enumeration_and_curated_classic_legality(self) -> None:
         enum = enumerate_symmetric_formations()
@@ -2367,6 +2368,7 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 self.assertIn(exported[gid].name, html_txt)
                 self.assertIn(exported[gid].name, md_txt)
             self.assertIn("### 弱队越级总榜 TOP 10", md_txt)
+            self.assertNotIn("实用四后卫越级冠军", html_txt)
             self.assertNotIn("无球换位 / 复杂度", html_txt)
             self.assertNotIn("无球换位:", html_txt)
             self.assertNotIn("#94a3b8", html_txt)
