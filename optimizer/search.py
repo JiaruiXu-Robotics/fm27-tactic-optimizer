@@ -56,6 +56,9 @@ class ModeConfig:
     random_immigrants_per_gen: int
     default_report_interval_min: float
     pi_refine_rounds: int = 0
+    top10_deep_target_matches: int = 0
+    top10_deep_step_matches: int = 0
+    top10_deep_limit: int = 10
 
 
 MODE_PRESETS: dict[str, ModeConfig] = {
@@ -138,6 +141,9 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         random_immigrants_per_gen=10,
         default_report_interval_min=30.0,
         pi_refine_rounds=2,
+        top10_deep_target_matches=3000,
+        top10_deep_step_matches=240,
+        top10_deep_limit=10,
     ),
 }
 
@@ -150,6 +156,7 @@ PRIORITY_WINDOWS_FLAGS: dict[str, int] = {
 
 RESTART_EXIT_CODE = 42
 RESTART_FLAG_NAME = ".restart_requested"
+TOP10_DEEP_BASE_SEED = 10_000_000
 
 
 class _HotRestartRequested(Exception):
@@ -1152,6 +1159,97 @@ def run_multi_round_refinement(
     return accepted_count
 
 
+def validate_top10_deep(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents: Sequence[OpponentPreset],
+    opponents_by_id: dict[str, OpponentPreset],
+    work_dir: Path,
+    cycle_idx: int,
+    *,
+    target_matches: int = 3000,
+    step_matches: int = 240,
+    top_k: int = 10,
+    min_matches_override: int | None = None,
+    cooldown_seconds: float = 0.0,
+    budget_fn: Callable[[], bool] | None = None,
+    checkpoint_fn: Callable[[], None] | None = None,
+    base_seed: int = TOP10_DEEP_BASE_SEED,
+) -> int:
+    """Incrementally validate Top-K underdog leaderboard entries on shared CRN seeds up to target_matches."""
+    if target_matches <= 0 or top_k <= 0 or not opponents or (budget_fn is not None and budget_fn()):
+        return 0
+
+    top_entries = archive.top_underdog_overall(
+        limit=top_k,
+        min_matches_override=min_matches_override,
+        dedupe_by_shape=True,
+    )
+    if not top_entries:
+        return 0
+
+    cycle_unit = max(1, 2 * len(opponents))
+    deep_sched = build_schedule(opponents, "underdog", target_matches + cycle_unit, base_seed=base_seed)
+
+    plan: list[tuple[int, str, int, list[dict[str, Any]]]] = []
+    for rank, (gid, _, u_st) in enumerate(top_entries, 1):
+        cur_n = u_st.matches
+        if cur_n >= target_matches:
+            continue
+        remaining = target_matches - cur_n
+        raw_add = remaining if step_matches <= 0 else min(step_matches, remaining)
+        add_n = ((raw_add + cycle_unit - 1) // cycle_unit) * cycle_unit
+        existing = archive.match_keys_for(gid, "underdog")
+        missing_slots: list[dict[str, Any]] = []
+        for slot in deep_sched:
+            key = (slot["tier"], slot["opponent_id"], slot["venue"], int(slot["seed"]))
+            if key not in existing:
+                missing_slots.append(slot)
+                if len(missing_slots) >= add_n:
+                    break
+        if missing_slots:
+            plan.append((rank, gid, cur_n, missing_slots))
+
+    if not plan:
+        print(
+            f"[Cycle{cycle_idx}-Top10Deep] 当前 Top {len(top_entries)} 已全部达到 {target_matches} 场深度验证标准，跳过本轮加赛",
+            flush=True,
+        )
+        return 0
+
+    total_planned = sum(len(slots) for _, _, _, slots in plan)
+    step_desc = f"单套上限 {step_matches} 场" if step_matches > 0 else "单套全部补齐"
+    print(
+        f"[Cycle{cycle_idx}-Top10Deep] 开始 Top {len(top_entries)} 终审深度加赛："
+        f"{len(plan)} 套待补测至目标 {target_matches} 场（本轮合计 {total_planned} 场，{step_desc}）...",
+        flush=True,
+    )
+    total_recorded = 0
+    for rank, gid, cur_n, slots in plan:
+        if budget_fn is not None and budget_fn():
+            break
+        shape = archive.genomes[gid].shape_label
+        print(
+            f"  -> #{rank} {shape} ({gid[:8]}): {cur_n} -> {cur_n + len(slots)} / {target_matches} 场",
+            flush=True,
+        )
+        recorded = _evaluate_missing(
+            bridge,
+            archive,
+            opponents_by_id,
+            [gid],
+            slots,
+            work_dir,
+            f"Cycle{cycle_idx}-Top10Deep-R{rank}",
+            cooldown_seconds=cooldown_seconds,
+            checkpoint_fn=checkpoint_fn,
+        )
+        total_recorded += recorded
+        if checkpoint_fn is not None and recorded > 0:
+            checkpoint_fn()
+    return total_recorded
+
+
 def run_optimization(args: argparse.Namespace) -> Path:
     """Execute or resume a full multi-scenario optimization run."""
     optimizer_root = Path(args.optimizer_root).resolve()
@@ -1236,6 +1334,8 @@ def run_optimization(args: argparse.Namespace) -> Path:
     eff_ref_screen = 6 if tight_budget else cfg.refine_screen_matches
     eff_ref_confirm = 12 if tight_budget else cfg.refine_confirm_matches
     eff_final_tier = 12 if tight_budget else cfg.final_per_tier
+    eff_top10_target = 24 if tight_budget else cfg.top10_deep_target_matches
+    eff_top10_step = 12 if tight_budget else cfg.top10_deep_step_matches
 
     checkpointer = LiveCheckpointer(
         bridge=bridge,
@@ -1399,6 +1499,23 @@ def run_optimization(args: argparse.Namespace) -> Path:
                         eff_max_neighbors=eff_ref_nbrs,
                         cooldown_seconds=cooldown_sec,
                         backfill_schedule=sched_s2b,
+                    )
+
+                if eff_top10_target > 0 and not budget_exhausted(0.96):
+                    validate_top10_deep(
+                        bridge=bridge,
+                        archive=archive,
+                        opponents=opponents,
+                        opponents_by_id=opponents_by_id,
+                        work_dir=work_dir,
+                        cycle_idx=cycle_idx,
+                        target_matches=eff_top10_target,
+                        step_matches=eff_top10_step,
+                        top_k=cfg.top10_deep_limit,
+                        min_matches_override=eff_s1,
+                        cooldown_seconds=cooldown_sec,
+                        budget_fn=lambda: budget_exhausted(0.98),
+                        checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
                     )
 
                 # Incremental multi-tier snapshot for current champions so live report always shows all 3 tiers

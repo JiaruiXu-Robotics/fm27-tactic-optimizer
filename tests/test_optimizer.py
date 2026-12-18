@@ -2383,6 +2383,185 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertIsNone(re.search(r"[CD]:\\", html_txt))
             self.assertIsNone(re.search(r"[CD]:\\", md_txt))
 
+    def test_validate_top10_deep_progressive_step_shared_crn_and_cap(self) -> None:
+        from optimizer.search import TOP10_DEEP_BASE_SEED, validate_top10_deep
+
+        m_cfg = MODE_PRESETS["marathon"]
+        self.assertEqual(m_cfg.top10_deep_target_matches, 3000)
+        self.assertEqual(m_cfg.top10_deep_step_matches, 240)
+        self.assertEqual(m_cfg.top10_deep_limit, 10)
+        for finite_mode in ("smoke", "quick", "full"):
+            self.assertEqual(MODE_PRESETS[finite_mode].top10_deep_target_matches, 0)
+
+        seeds = build_initial_seeds(self.domain)
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS[:4]]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        unique_genomes = []
+        seen_shapes: set[str] = set()
+        rng = random.Random(2026)
+        pool = list(seeds)
+        while len(unique_genomes) < 12 and pool:
+            cand = pool.pop(0)
+            if cand.shape_label not in seen_shapes:
+                seen_shapes.add(cand.shape_label)
+                unique_genomes.append(cand)
+        while len(unique_genomes) < 12:
+            cand = mutate(seeds[len(unique_genomes) % len(seeds)], self.domain, rng)
+            if cand.shape_label not in seen_shapes:
+                seen_shapes.add(cand.shape_label)
+                unique_genomes.append(cand)
+
+        tier_stats_by_gid: dict[str, tuple[int, int, float, float]] = {}
+
+        class MockDeepBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+                self.workers = 2
+                self.calls: list[list[dict[str, object]]] = []
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                self.calls.append(list(jobs))
+                rows = []
+                for j in jobs:
+                    gid = str(j["genome_id"])
+                    gf, ga, xgf, xga = tier_stats_by_gid[gid]
+                    rows.append(
+                        {
+                            "genome_id": gid,
+                            "tier": j["tier"],
+                            "opponent_id": j["opponent_id"],
+                            "opponent_formation": opp_map[j["opponent_id"]].formation_group,
+                            "venue": j["venue"],
+                            "seed": int(j["seed"]),
+                            "goals_for": gf,
+                            "goals_against": ga,
+                            "xg_for": xgf,
+                            "xg_against": xga,
+                            "shots_for": 12,
+                            "shots_against": 6,
+                            "possession_for": 0.55,
+                            "native_elapsed_s": 0.01,
+                        }
+                    )
+                return rows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            arch = OptimizerArchive(tmp_path / "optimizer.db")
+            sched_init = build_schedule(opps, "underdog", 240, base_seed=100000)
+            gids: list[str] = []
+            for idx, g in enumerate(unique_genomes):
+                gid = arch.register_genome(g, f"seed_{idx}", 0)
+                gids.append(gid)
+                if idx < 10:
+                    tier_stats_by_gid[gid] = (2, 0, 2.2 - idx * 0.05, 0.5)
+                else:
+                    tier_stats_by_gid[gid] = (0, 2, 0.4, 2.0)
+                gf, ga, xgf, xga = tier_stats_by_gid[gid]
+                arch.record_matches(
+                    [
+                        {
+                            "genome_id": gid,
+                            "tier": sl["tier"],
+                            "opponent_id": sl["opponent_id"],
+                            "opponent_formation": sl["opponent_formation"],
+                            "venue": sl["venue"],
+                            "seed": sl["seed"],
+                            "goals_for": gf,
+                            "goals_against": ga,
+                            "xg_for": xgf,
+                            "xg_against": xga,
+                            "shots_for": 12,
+                            "shots_against": 6,
+                            "possession_for": 0.55,
+                            "native_elapsed_s": 0.01,
+                        }
+                        for sl in sched_init
+                    ]
+                )
+
+            top10_gids = gids[:10]
+            tail_gids = gids[10:]
+            bridge = MockDeepBridge(self.domain)
+            work_dir = tmp_path / "tmp"
+            work_dir.mkdir()
+
+            rec1 = validate_top10_deep(
+                bridge,
+                arch,
+                opps,
+                opp_map,
+                work_dir,
+                cycle_idx=1,
+                target_matches=600,
+                step_matches=240,
+                top_k=10,
+                min_matches_override=24,
+            )
+            self.assertEqual(rec1, 2400)
+            for gid in top10_gids:
+                self.assertEqual(arch.stats_for(gid, "underdog").matches, 480)
+            for gid in tail_gids:
+                self.assertEqual(arch.stats_for(gid, "underdog").matches, 240)
+
+            call1_seeds_by_gid: dict[str, list[int]] = {}
+            for batch in bridge.calls:
+                for j in batch:
+                    call1_seeds_by_gid.setdefault(str(j["genome_id"]), []).append(int(j["seed"]))
+            ref_seeds1 = call1_seeds_by_gid[top10_gids[0]]
+            self.assertEqual(len(ref_seeds1), 240)
+            self.assertTrue(all(s >= TOP10_DEEP_BASE_SEED for s in ref_seeds1))
+            for gid in top10_gids:
+                self.assertEqual(call1_seeds_by_gid[gid], ref_seeds1)
+
+            bridge.calls.clear()
+            rec2 = validate_top10_deep(
+                bridge,
+                arch,
+                opps,
+                opp_map,
+                work_dir,
+                cycle_idx=2,
+                target_matches=600,
+                step_matches=240,
+                top_k=10,
+                min_matches_override=24,
+            )
+            self.assertEqual(rec2, 1200)
+            for gid in top10_gids:
+                self.assertEqual(arch.stats_for(gid, "underdog").matches, 600)
+            for gid in tail_gids:
+                self.assertEqual(arch.stats_for(gid, "underdog").matches, 240)
+
+            call2_seeds_by_gid: dict[str, list[int]] = {}
+            for batch in bridge.calls:
+                for j in batch:
+                    call2_seeds_by_gid.setdefault(str(j["genome_id"]), []).append(int(j["seed"]))
+            ref_seeds2 = call2_seeds_by_gid[top10_gids[0]]
+            self.assertEqual(len(ref_seeds2), 120)
+            self.assertTrue(all(s >= TOP10_DEEP_BASE_SEED for s in ref_seeds2))
+            self.assertTrue(set(ref_seeds1).isdisjoint(set(ref_seeds2)))
+            for gid in top10_gids:
+                self.assertEqual(call2_seeds_by_gid[gid], ref_seeds2)
+
+            bridge.calls.clear()
+            rec3 = validate_top10_deep(
+                bridge,
+                arch,
+                opps,
+                opp_map,
+                work_dir,
+                cycle_idx=3,
+                target_matches=600,
+                step_matches=240,
+                top_k=10,
+                min_matches_override=24,
+            )
+            self.assertEqual(rec3, 0)
+            self.assertEqual(bridge.calls, [])
+            arch.close()
+
 
 if __name__ == "__main__":
     unittest.main()
