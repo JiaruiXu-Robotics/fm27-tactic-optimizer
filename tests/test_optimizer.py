@@ -2367,6 +2367,8 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 self.assertIn(exported[gid].name, html_txt)
                 self.assertIn(exported[gid].name, md_txt)
             self.assertIn("### 弱队越级总榜 TOP 10", md_txt)
+            self.assertNotIn("无球换位 / 复杂度", html_txt)
+            self.assertNotIn("无球换位:", html_txt)
             self.assertNotIn("#94a3b8", html_txt)
             self.assertNotIn("#64748b", html_txt)
             self.assertIsNone(re.search(r"[CD]:\\", html_txt))

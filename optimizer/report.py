@@ -253,8 +253,8 @@ def generate_reports(
     if has_fav:
         md_headers.append("强队场均得分")
         md_aligns.append("---:")
-    md_headers.extend(["换位人数", "团队复杂度", "导出文件"])
-    md_aligns.extend(["---:", "---:", "---"])
+    md_headers.append("导出文件")
+    md_aligns.append("---")
     md_lines.append("| " + " | ".join(md_headers) + " |")
     md_lines.append("|" + "|".join(md_aligns) + "|")
     tier_notes = {"even": "均势综合", "favourite": "强队综合", "combined": "三档综合"}
@@ -284,7 +284,7 @@ def generate_reports(
             cells.append(f"{e.ppg:.2f} 分 ({e.matches}场)" if e.matches else "待补测")
         if has_fav:
             cells.append(f"{f.ppg:.2f} 分 ({f.matches}场)" if f.matches else "待补测")
-        cells.extend([f"{g.phase_shift_count} 人", f"{row['comp'].team_raw}/49", exp_cell])
+        cells.append(exp_cell)
         md_lines.append("| " + " | ".join(cells) + " |")
     md_lines.append("")
 
@@ -292,12 +292,11 @@ def generate_reports(
         md_lines.append(f"### 弱队越级总榜 TOP {len(top_underdog)}（同双阶段阵型取最强版本）")
         md_lines.append("")
         md_lines.append(
-            "| 排名 | 阵型变化 (有球→无球) | ID | 综合分 | 弱队场均得分 | 胜率 | 场均进/失球 | 换位 / 复杂度 | 导出文件 |"
+            "| 排名 | 阵型变化 (有球→无球) | ID | 综合分 | 弱队场均得分 | 胜率 | 场均进/失球 | 导出文件 |"
         )
-        md_lines.append("|---:|---|---|---:|---:|---:|---|---|---|")
+        md_lines.append("|---:|---|---|---:|---:|---:|---|---|")
         for rank, (gid, _, u_st) in enumerate(top_underdog, 1):
             g = archive.genomes[gid]
-            comp = g.complexity()
             exp_p = exported_files.get(gid)
             exp_name = exp_p.name if exp_p else "-"
             exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
@@ -305,7 +304,7 @@ def generate_reports(
                 f"| #{rank} | `{g.shape_label}` | `{gid[:8]}` | **{u_st.composite_score:.3f}** | "
                 f"{u_st.ppg:.2f} 分 (±{u_st.ppg_ci95:.2f}, {u_st.matches}场) | {u_st.win_rate*100:.1f}% | "
                 f"{u_st.gf_pg:.2f}/{u_st.ga_pg:.2f} (预期 {u_st.xgf_pg:.2f}/{u_st.xga_pg:.2f}) | "
-                f"{g.phase_shift_count} 人 / {comp.team_raw}/49 | {exp_cell} |"
+                f"{exp_cell} |"
             )
         md_lines.append("")
 
@@ -325,7 +324,6 @@ def generate_reports(
     md_lines.append("")
     for idx, gid in enumerate(unique_gids, 1):
         g = archive.genomes[gid]
-        comp = g.complexity()
         u = archive.stats_for(gid, "underdog")
         e = archive.stats_for(gid, "even")
         f = archive.stats_for(gid, "favourite")
@@ -341,9 +339,6 @@ def generate_reports(
                 md_lines.append(f"- **导出战术文件**: `{exp_path}`")
         else:
             md_lines.append("- **导出战术文件**: 未导出")
-        md_lines.append(
-            f"- **复杂度与换位**: 球队复杂度 `{comp.team_raw}/49` · 综合复杂度 `{comp.total_score_0_100}/100` · 无球换位 `{g.phase_shift_count}` 人 · 无球后卫线 `{g.oop_defenders_count}` 人"
-        )
         u_worst_md = f" · 最差对位 {u.worst_form_label} ({u.worst_form_score:.2f})" if u.worst_form_label else ""
         md_lines.append(f"- **综合分 (方案A)**: **{u.composite_score:.3f}** (校准预期 {u.cal_xpts:.2f} 分{u_worst_md})")
         tier_parts = [
@@ -420,7 +415,7 @@ def generate_reports(
     esc = html.escape
     even_th = '<th title="双方阵容能力相近时的场均拿分">均势场均得分</th>' if has_even else ""
     fav_th = '<th title="我方强于对手破大巴时的场均拿分">强队场均得分</th>' if has_fav else ""
-    total_cols = 8 + (1 if has_even else 0) + (1 if has_fav else 0)
+    total_cols = 7 + (1 if has_even else 0) + (1 if has_fav else 0)
     html_rows = []
     for row in champ_rows:
         u = row["u"]
@@ -450,7 +445,6 @@ def generate_reports(
             f"<td>{u.win_rate*100:.1f}%</td>"
             f"<td>{u.gf_pg:.2f} / {u.ga_pg:.2f}<br><small>预期进/失球 {u.xgf_pg:.2f} / {u.xga_pg:.2f}</small></td>"
             f"{even_td}{fav_td}"
-            f"<td>换位 {g.phase_shift_count} 人 / 复杂度 {row['comp'].team_raw}/49</td>"
             f"<td>{exp_td}</td></tr>"
         )
         if row["spec"].key == "underdog_overall" and top_runners:
@@ -461,7 +455,6 @@ def generate_reports(
                 tf = tr["f"]
                 tg = tr["genome"]
                 tgid = tr["gid"]
-                tcomp = tr["comp"]
                 texp_name = tr["export_path"].name if tr["export_path"] else ""
                 if texp_name:
                     texp_td = (
@@ -483,7 +476,6 @@ def generate_reports(
                     f"<td>{tu.win_rate*100:.1f}%</td>"
                     f"<td>{tu.gf_pg:.2f} / {tu.ga_pg:.2f}<br><small>预期进/失球 {tu.xgf_pg:.2f} / {tu.xga_pg:.2f}</small></td>"
                     f"{teven_td}{tfav_td}"
-                    f"<td>换位 {tg.phase_shift_count} 人 / 复杂度 {tcomp.team_raw}/49</td>"
                     f"<td>{texp_td}</td>"
                     f"</tr>"
                 )
@@ -493,7 +485,7 @@ def generate_reports(
                 f"<details class='rank-details'>"
                 f"<summary>展开弱队越级总榜 第 2 ~ {max_rank} 名（同双阶段阵型仅保留最强版本 · 均附 .fmf 下载）</summary>"
                 f"<div class='rank-table-wrap'><table class='rank-subtable'>"
-                f"<thead><tr><th>排名</th><th>阵型变化</th><th>综合分</th><th>弱队场均得分 (误差)</th><th>胜率</th><th>场均进 / 失球</th>{even_th}{fav_th}<th>无球换位 / 复杂度</th><th>战术文件</th></tr></thead>"
+                f"<thead><tr><th>排名</th><th>阵型变化</th><th>综合分</th><th>弱队场均得分 (误差)</th><th>胜率</th><th>场均进 / 失球</th>{even_th}{fav_th}<th>战术文件</th></tr></thead>"
                 f"<tbody>{''.join(runner_trs)}</tbody>"
                 f"</table></div></details></td></tr>"
             )
@@ -511,7 +503,6 @@ def generate_reports(
     detail_blocks = []
     for idx, gid in enumerate(unique_gids, 1):
         g = archive.genomes[gid]
-        comp = g.complexity()
         u = archive.stats_for(gid, "underdog")
         matching_titles = [r["spec"].title for r in champ_rows if r["gid"] == gid]
         if len(matching_titles) == 1:
@@ -572,8 +563,7 @@ def generate_reports(
             f"{badges_html}"
             f"<p><b>综合分 (方案A):</b> <b>{u.composite_score:.3f}</b> (校准预期 {u.cal_xpts:.2f} 分{u_worst_html}) | "
             f"<b>心态:</b> {esc(MENTALITY_LABELS.get(g.mentality, str(g.mentality)))} | "
-            f"<b>复杂度:</b> 球队 {comp.team_raw}/49 · 综合 {comp.total_score_0_100}/100 | "
-            f"<b>无球换位:</b> {g.phase_shift_count} 人 | <b>文件:</b> {file_html}</p>"
+            f"<b>文件:</b> {file_html}</p>"
             f"<p><b>已勾选球队指令 ({len(ti_items)}/{total_ti} 项，其余保持默认):</b> {ti_html}</p>"
             f"{ti_details_html}"
             f"<div class='table-wrap'><table><thead><tr><th>#</th><th>有球位置</th><th>有球角色</th><th>有球个人指令</th><th>无球位置</th><th>无球角色</th><th>无球个人指令</th></tr></thead>"
@@ -697,7 +687,7 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 </div>
 <h2>一、多情境冠军矩阵（弱队低 CA 越级为核心）</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>情境定位</th><th>阵型变化</th><th title="方案A综合评分：弱队xG挤水校准 + 随样本递增加重真实PPG + 扣减统计误差 + 12%最差2阵型短板分">综合分</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th>{even_th}{fav_th}<th title="攻防转换需换位人数 / 团队复杂度（满分49，越低越容易练满熟练度）">无球换位 / 复杂度</th><th>战术文件</th></tr></thead>
+<thead><tr><th>情境定位</th><th>阵型变化</th><th title="方案A综合评分：弱队xG挤水校准 + 随样本递增加重真实PPG + 扣减统计误差 + 12%最差2阵型短板分">综合分</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th>{even_th}{fav_th}<th>战术文件</th></tr></thead>
 <tbody>{''.join(html_rows)}</tbody>
 </table></div>
 <h2>二、AI 常见阵型对位克制表（弱队越级）</h2>
