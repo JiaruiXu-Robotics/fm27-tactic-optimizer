@@ -10,6 +10,7 @@
     [double]$ReportIntervalMinutes = -1,
     [string]$RunName = "",
     [string]$Resume = "",
+    [string]$GameRoot = "",
     [switch]$ExportOnly,
     [switch]$PublishDocs,
     [switch]$GitPush
@@ -30,6 +31,15 @@ if ($PSBoundParameters.ContainsKey("MaxMatches")) { $ArgsList += @("--max-matche
 if ($ReportIntervalMinutes -ge 0) { $ArgsList += @("--report-interval-minutes", "$ReportIntervalMinutes") }
 if ($RunName -ne "") { $ArgsList += @("--run-name", $RunName) }
 if ($Resume -ne "") { $ArgsList += @("--resume", $Resume) }
+if ($GameRoot -ne "") {
+    $CandidateGameRoot = if ([System.IO.Path]::IsPathRooted($GameRoot)) { $GameRoot } else { Join-Path $Root $GameRoot }
+    if (Test-Path $CandidateGameRoot) {
+        $ResolvedGameRoot = (Resolve-Path $CandidateGameRoot).Path
+    } else {
+        $ResolvedGameRoot = $CandidateGameRoot
+    }
+    $ArgsList += @("--game-root", $ResolvedGameRoot)
+}
 if ($ExportOnly) { $ArgsList += "--export-only" }
 if ($PublishDocs) { $ArgsList += "--publish-docs" }
 if ($GitPush) { $ArgsList += "--git-push" }

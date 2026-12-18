@@ -8,6 +8,7 @@
     [double]$ReportIntervalMinutes = 15,
     [double]$SyncIntervalMinutes = 15,
     [string]$RunName = "fm27_marathon",
+    [string]$GameRoot = "",
     [switch]$PublishDocs,
     [switch]$GitPush,
     [switch]$NoSync
@@ -143,6 +144,7 @@ $SyncStatusText = if ($EnableCompanionSync) {
 Write-Host "=========================================================="
 Write-Host "FM27 持久守护启动器 (支持自动热更新 exit=42 与异常自愈)"
 Write-Host "运行目录: $RunDir"
+if ($GameRoot -ne "") { Write-Host "游戏目录: $GameRoot" }
 Write-Host "网页联动: $SyncStatusText"
 Write-Host "按 Ctrl+C 可安全保存断点并同时停止寻优与网页同步。"
 Write-Host "=========================================================="
@@ -164,6 +166,7 @@ try {
         } else {
             $Params["RunName"] = $RunName
         }
+        if ($GameRoot -ne "") { $Params["GameRoot"] = $GameRoot }
         if ($PublishDocs) { $Params["PublishDocs"] = $true }
         if ($GitPush) { $Params["GitPush"] = $true }
 
