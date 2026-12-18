@@ -117,61 +117,30 @@ def generate_reports(
     """Write report.md and standalone HTML (report.html or public index.html) into run_dir."""
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
-    all_niches = PRIMARY_UNDERDOG_NICHES + MULTI_TIER_NICHES
-    niche_map = archive.compute_niches(all_niches, min_matches_override=min_matches_override)
-
-    champ_rows: list[dict[str, Any]] = []
-    unique_gids: list[str] = []
-    for spec in all_niches:
-        if spec.key not in niche_map:
-            continue
-        gid, score, _ = niche_map[spec.key]
-        if gid not in unique_gids:
-            unique_gids.append(gid)
-        g = archive.genomes[gid]
-        comp = g.complexity()
-        u_st = archive.stats_for(gid, "underdog")
-        e_st = archive.stats_for(gid, "even")
-        f_st = archive.stats_for(gid, "favourite")
-        champ_rows.append(
-            {
-                "spec": spec,
-                "gid": gid,
-                "genome": g,
-                "score": score,
-                "comp": comp,
-                "u": u_st,
-                "e": e_st,
-                "f": f_st,
-                "export_path": exported_files.get(gid),
-            }
-        )
-
-    best_vs_form = archive.best_by_opponent_formation(unique_gids, tier="underdog", min_matches_per_formation=1)
     top_underdog = archive.top_underdog_overall(
         limit=10,
         min_matches_override=min_matches_override,
         dedupe_by_shape=True,
     )
-    top_runners: list[dict[str, Any]] = []
-    for rank, (gid, score, u_st) in enumerate(top_underdog[1:], 2):
+    top_rows: list[dict[str, Any]] = []
+    top_gids: list[str] = []
+    for rank, (gid, score, u_st) in enumerate(top_underdog, 1):
         g = archive.genomes[gid]
-        comp = g.complexity()
-        e_st = archive.stats_for(gid, "even")
-        f_st = archive.stats_for(gid, "favourite")
-        top_runners.append(
+        top_gids.append(gid)
+        top_rows.append(
             {
                 "rank": rank,
                 "gid": gid,
                 "genome": g,
                 "score": score,
-                "comp": comp,
                 "u": u_st,
-                "e": e_st,
-                "f": f_st,
+                "e": archive.stats_for(gid, "even"),
+                "f": archive.stats_for(gid, "favourite"),
                 "export_path": exported_files.get(gid),
             }
         )
+
+    best_vs_form = archive.best_by_opponent_formation(top_gids, tier="underdog", min_matches_per_formation=1)
     cov = _genome_mod.compute_formation_coverage_stats(list(archive.genomes.values()))
 
     family_rows: list[dict[str, Any]] = []
@@ -211,7 +180,7 @@ def generate_reports(
         prefix += "/"
 
     md_lines: list[str] = []
-    md_lines.append("# FM27 (27.2.0) 多情境自动化战术寻优报告")
+    md_lines.append("# FM27 (27.2.0) 弱队越级自动化战术寻优报告")
     md_lines.append("")
     md_lines.append(f"- **运行状态**: {status_str} | **模式**: `{mode_str}` | **轮次 / 代数**: 第 {cycle_num} 轮 · 第 {gen_num} 代")
     md_lines.append(f"- **最近刷新时间**: {now_str}")
@@ -231,107 +200,40 @@ def generate_reports(
     md_lines.append("> - **3. 大样本保底保护**：扣减 `0.5 × SE`（统计波动误差），踢的场次越多越稳，防止小样本靠运气冲榜。")
     md_lines.append("> - **4. 反偏科短板分**：把打 12 种 AI 阵型里最差 2 项的平均表现计入 **12%** 权重，筛出打主流阵型不掉链子的万金油神阵。")
     md_lines.append("")
-    md_lines.append("## 一、多情境冠军矩阵（重点：低 CA 越级以弱胜强）")
+    md_lines.append("## 一、低 CA 弱队越级强阵榜 TOP 10")
     md_lines.append("")
-    has_even = any(r["e"].matches > 0 for r in champ_rows) or any(r["e"].matches > 0 for r in top_runners)
-    has_fav = any(r["f"].matches > 0 for r in champ_rows) or any(r["f"].matches > 0 for r in top_runners)
-
-    md_headers = [
-        "情境定位",
-        "阵型变化 (有球→无球)",
-        "综合分",
-        "弱队场均得分",
-        "折合38轮",
-        "预期场均得分",
-        "胜率",
-        "场均进/失球 (预期)",
-    ]
-    md_aligns = ["---", "---", "---:", "---:", "---:", "---:", "---:", "---:"]
-    if has_even:
-        md_headers.append("均势场均得分")
-        md_aligns.append("---:")
-    if has_fav:
-        md_headers.append("强队场均得分")
-        md_aligns.append("---:")
-    md_headers.append("导出文件")
-    md_aligns.append("---")
-    md_lines.append("| " + " | ".join(md_headers) + " |")
-    md_lines.append("|" + "|".join(md_aligns) + "|")
-    tier_notes = {"even": "均势综合", "favourite": "强队综合", "combined": "三档综合"}
-    for row in champ_rows:
-        u: TacticStats = row["u"]
-        e: TacticStats = row["e"]
-        f: TacticStats = row["f"]
+    md_lines.append("（同双阶段阵型仅保留最强版本；每套阵型下方均可展开查看完整球队指令与双阶段 11 人配置）")
+    md_lines.append("")
+    md_lines.append(
+        "| 排名 | 阵型变化 (有球→无球) | ID | 综合分 | 弱队场均得分 | 折合38轮 | 胜率 | 场均进/失球 | 导出文件 |"
+    )
+    md_lines.append("|---:|---|---|---:|---:|---:|---:|---|---|")
+    for row in top_rows:
+        rank = row["rank"]
+        gid = row["gid"]
         g: TacticGenome = row["genome"]
+        u: TacticStats = row["u"]
         exp_name = row["export_path"].name if row["export_path"] else "-"
         exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
-        if row["spec"].tier == "underdog":
-            w_note = f", 短板:{u.worst_form_label} {u.worst_form_score:.2f}" if u.worst_form_label else ""
-            score_cell = f"**{u.composite_score:.3f}** (校准预期 {u.cal_xpts:.2f}{w_note})"
-        else:
-            score_cell = f"**{row['score']:.3f}** ({tier_notes.get(row['spec'].tier, '综合')})"
-        cells = [
-            f"**{row['spec'].title}**",
-            f"`{g.shape_label}`",
-            score_cell,
-            f"{u.ppg:.2f} 分 (±{u.ppg_ci95:.2f}, {u.matches}场)",
-            f"≈{round(u.ppg * 38)}分",
-            f"{u.xpts:.2f} 分",
-            f"{u.win_rate*100:.1f}%",
-            f"{u.gf_pg:.2f}/{u.ga_pg:.2f} (预期 {u.xgf_pg:.2f}/{u.xga_pg:.2f})",
-        ]
-        if has_even:
-            cells.append(f"{e.ppg:.2f} 分 ({e.matches}场)" if e.matches else "待补测")
-        if has_fav:
-            cells.append(f"{f.ppg:.2f} 分 ({f.matches}场)" if f.matches else "待补测")
-        cells.append(exp_cell)
-        md_lines.append("| " + " | ".join(cells) + " |")
-    md_lines.append("")
-
-    if len(top_underdog) >= 2:
-        md_lines.append(f"### 弱队越级总榜 TOP {len(top_underdog)}（同双阶段阵型取最强版本）")
-        md_lines.append("")
+        w_note = f", 短板:{u.worst_form_label} {u.worst_form_score:.2f}" if u.worst_form_label else ""
         md_lines.append(
-            "| 排名 | 阵型变化 (有球→无球) | ID | 综合分 | 弱队场均得分 | 胜率 | 场均进/失球 | 导出文件 |"
+            f"| #{rank} | `{g.shape_label}` | `{gid[:8]}` | **{u.composite_score:.3f}** (校准预期 {u.cal_xpts:.2f}{w_note}) | "
+            f"{u.ppg:.2f} 分 (±{u.ppg_ci95:.2f}, {u.matches}场) | ≈{round(u.ppg * 38)}分 | "
+            f"{u.win_rate*100:.1f}% | {u.gf_pg:.2f}/{u.ga_pg:.2f} (预期 {u.xgf_pg:.2f}/{u.xga_pg:.2f}) | "
+            f"{exp_cell} |"
         )
-        md_lines.append("|---:|---|---|---:|---:|---:|---|---|")
-        for rank, (gid, _, u_st) in enumerate(top_underdog, 1):
-            g = archive.genomes[gid]
-            exp_p = exported_files.get(gid)
-            exp_name = exp_p.name if exp_p else "-"
-            exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
-            md_lines.append(
-                f"| #{rank} | `{g.shape_label}` | `{gid[:8]}` | **{u_st.composite_score:.3f}** | "
-                f"{u_st.ppg:.2f} 分 (±{u_st.ppg_ci95:.2f}, {u_st.matches}场) | {u_st.win_rate*100:.1f}% | "
-                f"{u_st.gf_pg:.2f}/{u_st.ga_pg:.2f} (预期 {u_st.xgf_pg:.2f}/{u_st.xga_pg:.2f}) | "
-                f"{exp_cell} |"
-            )
-        md_lines.append("")
-
-    if best_vs_form:
-        md_lines.append("## 二、AI 常见阵型对位克制表（弱队越级环境）")
-        md_lines.append("")
-        md_lines.append("| 对手阵型 | 最佳应对冠军阵型 | 冠军 ID | 综合分 | 弱队场均得分 | 预期场均得分 | 场均预期净胜球 | 实测场次 |")
-        md_lines.append("|---|---|---|---:|---:|---:|---:|---:|")
-        for form, (gid, st) in best_vs_form.items():
-            g = archive.genomes[gid]
-            md_lines.append(
-                f"| `{form}` | `{g.shape_label}` | `{gid[:8]}` | **{screening_score(st):.3f}** | {st.ppg:.2f} 分 | {st.xpts:.2f} 分 | {st.xgd_pg:+.2f} | {st.matches} 场 |"
-            )
-        md_lines.append("")
-
-    md_lines.append("## 三、各冠军战术详细配置（含双阶段角色与个人指令）")
     md_lines.append("")
-    for idx, gid in enumerate(unique_gids, 1):
-        g = archive.genomes[gid]
-        u = archive.stats_for(gid, "underdog")
-        e = archive.stats_for(gid, "even")
-        f = archive.stats_for(gid, "favourite")
-        matching_titles = [r["spec"].title for r in champ_rows if r["gid"] == gid]
-        title_prefix = " / ".join(matching_titles) if matching_titles else f"冠军 #{idx}"
-        exp_path = exported_files.get(gid)
-        md_lines.append(f"### 冠军 #{idx} · {title_prefix}：`{g.shape_label}` (`{gid[:8]}`)")
-        md_lines.append(f"- **适用情境**: {' / '.join(matching_titles)}")
+
+    for row in top_rows:
+        rank = row["rank"]
+        gid = row["gid"]
+        g = row["genome"]
+        u = row["u"]
+        e: TacticStats = row["e"]
+        f: TacticStats = row["f"]
+        exp_path = row["export_path"]
+        md_lines.append(f"<details><summary>展开 #{rank} `{g.shape_label}` (`{gid[:8]}`) 详细战术配置</summary>")
+        md_lines.append("")
         if exp_path:
             if public_mode:
                 md_lines.append(f"- **导出战术文件**: [{exp_path.name}]({prefix}{exp_path.name})")
@@ -348,9 +250,7 @@ def generate_reports(
             tier_parts.append(f"均势 场均 **{e.ppg:.2f} 分** ({e.matches}场)")
         if f.matches > 0:
             tier_parts.append(f"强队 场均 **{f.ppg:.2f} 分** ({f.matches}场)")
-        if e.matches == 0 and f.matches == 0:
-            tier_parts.append("均势/强队待本轮末补测")
-        md_lines.append("- **三档实测**: " + " | ".join(tier_parts))
+        md_lines.append("- **实测表现**: " + " | ".join(tier_parts))
         md_lines.append(f"- **比赛心态**: {MENTALITY_LABELS.get(g.mentality, g.mentality)}")
         ti_items = _ti_summary_lines(g, domain)
         md_lines.append("- **非标准球队指令**: " + ("；".join(f"{k}: **{v}**" for k, v in ti_items) if ti_items else "全部标准"))
@@ -365,11 +265,25 @@ def generate_reports(
                 f"`{oop['position']}` | {oop_role_lbl} | {_cell_pi_labels(oop, domain)} |"
             )
         md_lines.append("")
+        md_lines.append("</details>")
+        md_lines.append("")
+
+    if best_vs_form:
+        md_lines.append("## 二、AI 常见阵型对位克制表（弱队越级环境）")
+        md_lines.append("")
+        md_lines.append("| 对手阵型 | 最佳应对阵型 | 战术 ID | 综合分 | 弱队场均得分 | 预期场均得分 | 场均预期净胜球 | 实测场次 |")
+        md_lines.append("|---|---|---|---:|---:|---:|---:|---:|")
+        for form, (gid, st) in best_vs_form.items():
+            g = archive.genomes[gid]
+            md_lines.append(
+                f"| `{form}` | `{g.shape_label}` | `{gid[:8]}` | **{screening_score(st):.3f}** | {st.ppg:.2f} 分 | {st.xpts:.2f} 分 | {st.xgd_pg:+.2f} | {st.matches} 场 |"
+            )
+        md_lines.append("")
 
     def _pct(num: int, den: int) -> str:
         return f"{(100.0 * num / den):.1f}%" if den > 0 else "0.0%"
 
-    md_lines.append("## 四、全阵型家族遍历进度与各流派榜首")
+    md_lines.append("## 三、全阵型家族遍历进度与各流派榜首")
     md_lines.append("")
     md_lines.append(
         f"- **核心经典 + 现代双阶段原型**: {cov['core_covered']}/{cov['core_total']} ({_pct(cov['core_covered'], cov['core_total'])}) | "
@@ -402,7 +316,7 @@ def generate_reports(
         )
     md_lines.append("")
 
-    md_lines.append("## 五、如何在 FM27 中加载使用")
+    md_lines.append("## 四、如何在 FM27 中加载使用")
     md_lines.append("")
     md_lines.append("1. 获取上面对应冠军的 `.fmf` 文件，放入：`文档\\Sports Interactive\\Football Manager 27\\tactics\\`。")
     md_lines.append("2. 在游戏内 **战术页面 → 加载战术** 直接选用即可（所有 `.fmf` 均已通过 FM27 原版序列化器往返核验）。")
@@ -413,16 +327,16 @@ def generate_reports(
 
     # Build clean standalone HTML version
     esc = html.escape
-    even_th = '<th title="双方阵容能力相近时的场均拿分">均势场均得分</th>' if has_even else ""
-    fav_th = '<th title="我方强于对手破大巴时的场均拿分">强队场均得分</th>' if has_fav else ""
-    total_cols = 7 + (1 if has_even else 0) + (1 if has_fav else 0)
     html_rows = []
-    for row in champ_rows:
+    for row in top_rows:
+        rank = row["rank"]
+        gid = row["gid"]
         u = row["u"]
         e = row["e"]
         f = row["f"]
         g = row["genome"]
-        exp_name = row["export_path"].name if row["export_path"] else ""
+        exp_path = row["export_path"]
+        exp_name = exp_path.name if exp_path else ""
         if exp_name:
             exp_td = (
                 f'<a class="dl-btn" href="{esc(prefix + exp_name)}" download>下载 .fmf</a>'
@@ -430,92 +344,19 @@ def generate_reports(
             )
         else:
             exp_td = "<span class='muted'>待同步</span>" if public_mode else "-"
-        even_td = f"<td>{f'{e.ppg:.2f} 分 ({e.matches}场)' if e.matches else '待补测'}</td>" if has_even else ""
-        fav_td = f"<td>{f'{f.ppg:.2f} 分 ({f.matches}场)' if f.matches else '待补测'}</td>" if has_fav else ""
-        if row["spec"].tier == "underdog":
-            w_html = f" · 短板 {esc(u.worst_form_label)} {u.worst_form_score:.2f}" if u.worst_form_label else ""
-            comp_td = f"<td><b>{u.composite_score:.3f}</b><br><small>校准预期 {u.cal_xpts:.2f}{w_html}</small></td>"
-        else:
-            comp_td = f"<td><b>{row['score']:.3f}</b><br><small>{esc(tier_notes.get(row['spec'].tier, '综合'))}</small></td>"
+        w_html = f" · 短板 {esc(u.worst_form_label)} {u.worst_form_score:.2f}" if u.worst_form_label else ""
+        pill_cls = f"rank-{rank}" if rank in (1, 2, 3) else "rank-n"
         html_rows.append(
-            f"<tr><td><b>{esc(row['spec'].title)}</b><br><small>{esc(row['spec'].description)}</small></td>"
-            f"<td><code>{esc(g.shape_label)}</code></td>"
-            f"{comp_td}"
+            f"<tr class='tactic-row'>"
+            f"<td><span class='rank-pill {pill_cls}'>#{rank}</span></td>"
+            f"<td><code>{esc(g.shape_label)}</code><br><small><code>{esc(gid[:8])}</code></small></td>"
+            f"<td><b>{u.composite_score:.3f}</b><br><small>校准预期 {u.cal_xpts:.2f}{w_html}</small></td>"
             f"<td><b>{u.ppg:.2f} 分/场</b> (±{u.ppg_ci95:.2f})<br><small>实测 {u.matches} 场 · 折合38轮≈{round(u.ppg * 38)}分 · 预期 {u.xpts:.2f} 分</small></td>"
             f"<td>{u.win_rate*100:.1f}%</td>"
             f"<td>{u.gf_pg:.2f} / {u.ga_pg:.2f}<br><small>预期进/失球 {u.xgf_pg:.2f} / {u.xga_pg:.2f}</small></td>"
-            f"{even_td}{fav_td}"
             f"<td>{exp_td}</td></tr>"
         )
-        if row["spec"].key == "underdog_overall" and top_runners:
-            runner_trs = []
-            for tr in top_runners:
-                tu = tr["u"]
-                te = tr["e"]
-                tf = tr["f"]
-                tg = tr["genome"]
-                tgid = tr["gid"]
-                texp_name = tr["export_path"].name if tr["export_path"] else ""
-                if texp_name:
-                    texp_td = (
-                        f'<a class="dl-btn" href="{esc(prefix + texp_name)}" download>下载 .fmf</a>'
-                        f"<br><small><code>{esc(texp_name)}</code></small>"
-                    )
-                else:
-                    texp_td = "<span class='muted'>待同步</span>" if public_mode else "-"
-                teven_td = f"<td>{f'{te.ppg:.2f} 分 ({te.matches}场)' if te.matches else '待补测'}</td>" if has_even else ""
-                tfav_td = f"<td>{f'{tf.ppg:.2f} 分 ({tf.matches}场)' if tf.matches else '待补测'}</td>" if has_fav else ""
-                tw_html = f" · 短板 {esc(tu.worst_form_label)} {tu.worst_form_score:.2f}" if tu.worst_form_label else ""
-                pill_cls = f"rank-{tr['rank']}" if tr["rank"] in (2, 3) else "rank-n"
-                runner_trs.append(
-                    f"<tr>"
-                    f"<td><span class='rank-pill {pill_cls}'>#{tr['rank']}</span></td>"
-                    f"<td><code>{esc(tg.shape_label)}</code><br><small><code>{esc(tgid[:8])}</code></small></td>"
-                    f"<td><b>{tu.composite_score:.3f}</b><br><small>校准预期 {tu.cal_xpts:.2f}{tw_html}</small></td>"
-                    f"<td><b>{tu.ppg:.2f} 分/场</b> (±{tu.ppg_ci95:.2f})<br><small>实测 {tu.matches} 场 · 折合38轮≈{round(tu.ppg * 38)}分 · 预期 {tu.xpts:.2f} 分</small></td>"
-                    f"<td>{tu.win_rate*100:.1f}%</td>"
-                    f"<td>{tu.gf_pg:.2f} / {tu.ga_pg:.2f}<br><small>预期进/失球 {tu.xgf_pg:.2f} / {tu.xga_pg:.2f}</small></td>"
-                    f"{teven_td}{tfav_td}"
-                    f"<td>{texp_td}</td>"
-                    f"</tr>"
-                )
-            max_rank = top_runners[-1]["rank"]
-            html_rows.append(
-                f"<tr class='top-rank-row'><td colspan='{total_cols}'>"
-                f"<details class='rank-details'>"
-                f"<summary>展开弱队越级总榜 第 2 ~ {max_rank} 名（同双阶段阵型仅保留最强版本 · 均附 .fmf 下载）</summary>"
-                f"<div class='rank-table-wrap'><table class='rank-subtable'>"
-                f"<thead><tr><th>排名</th><th>阵型变化</th><th>综合分</th><th>弱队场均得分 (误差)</th><th>胜率</th><th>场均进 / 失球</th>{even_th}{fav_th}<th>战术文件</th></tr></thead>"
-                f"<tbody>{''.join(runner_trs)}</tbody>"
-                f"</table></div></details></td></tr>"
-            )
 
-    opp_rows = []
-    for form, (gid, st) in best_vs_form.items():
-        g = archive.genomes[gid]
-        opp_rows.append(
-            f"<tr><td><code>{esc(form)}</code></td><td><code>{esc(g.shape_label)}</code></td>"
-            f"<td><code>{esc(gid[:8])}</code></td><td><b>{screening_score(st):.3f}</b></td>"
-            f"<td><b>{st.ppg:.2f} 分</b></td><td>{st.xpts:.2f} 分</td>"
-            f"<td>{st.xgd_pg:+.2f}</td><td>{st.matches} 场</td></tr>"
-        )
-
-    detail_blocks = []
-    for idx, gid in enumerate(unique_gids, 1):
-        g = archive.genomes[gid]
-        u = archive.stats_for(gid, "underdog")
-        matching_titles = [r["spec"].title for r in champ_rows if r["gid"] == gid]
-        if len(matching_titles) == 1:
-            heading_title = f"冠军 #{idx} · {esc(matching_titles[0])}"
-        elif len(matching_titles) > 1:
-            heading_title = f"冠军 #{idx} · {esc(matching_titles[0])} 等 {len(matching_titles)} 项冠军"
-        else:
-            heading_title = f"冠军 #{idx}"
-        badges_html = (
-            f"<div class='champ-badges'>{''.join(f'<span class=\"champ-badge\">{esc(t)}</span>' for t in matching_titles)}</div>"
-            if matching_titles
-            else ""
-        )
         ti_items = _ti_summary_lines(g, domain)
         ti_html = " · ".join(f"<span><b>{esc(k)}</b>: {esc(v)}</span>" for k, v in ti_items) if ti_items else "全部标准"
         ti_grouped = _ti_grouped_full_lines(g, domain)
@@ -547,30 +388,52 @@ def generate_reports(
                 f"<td><code>{esc(oop['position'])}</code></td><td>{esc(oop_lbl)}</td>"
                 f"<td>{esc(_cell_pi_labels(oop, domain))}</td></tr>"
             )
-        exp_path = exported_files.get(gid)
         if exp_path:
             if public_mode:
-                file_html = (
-                    f'<a class="dl-btn" href="{esc(prefix + exp_path.name)}" download>下载 {esc(exp_path.name)}</a>'
-                )
+                file_html = f'<a class="dl-btn" href="{esc(prefix + exp_path.name)}" download>下载 {esc(exp_path.name)}</a>'
             else:
                 file_html = f"<code>{esc(str(exp_path))}</code>"
         else:
             file_html = "待同步" if public_mode else "-"
+        mentality_lbl = MENTALITY_LABELS.get(g.mentality, str(g.mentality))
+        tier_extra = []
+        if e.matches > 0:
+            tier_extra.append(f"<b>均势:</b> {e.ppg:.2f} 分 ({e.matches}场)")
+        if f.matches > 0:
+            tier_extra.append(f"<b>强队:</b> {f.ppg:.2f} 分 ({f.matches}场)")
+        tier_extra_html = (" | " + " | ".join(tier_extra)) if tier_extra else ""
         u_worst_html = f" · 最差对位 {esc(u.worst_form_label)} {u.worst_form_score:.2f}" if u.worst_form_label else ""
-        detail_blocks.append(
-            f"<div class='card'><h3>{heading_title}：<code>{esc(g.shape_label)}</code> <span class='gid-tag'>({esc(gid[:8])})</span></h3>"
-            f"{badges_html}"
+
+        html_rows.append(
+            f"<tr class='cfg-row'><td colspan='7'>"
+            f"<details class='cfg-details'>"
+            f"<summary>展开 #{rank} <code>{esc(g.shape_label)}</code> 详细战术配置"
+            f"（心态 {esc(mentality_lbl)} · 已调 {len(ti_items)}/{total_ti} 项球队指令 · 双阶段 11 人配置）</summary>"
+            f"<div class='cfg-body'>"
             f"<p><b>综合分 (方案A):</b> <b>{u.composite_score:.3f}</b> (校准预期 {u.cal_xpts:.2f} 分{u_worst_html}) | "
-            f"<b>心态:</b> {esc(MENTALITY_LABELS.get(g.mentality, str(g.mentality)))} | "
-            f"<b>文件:</b> {file_html}</p>"
+            f"<b>心态:</b> {esc(mentality_lbl)} | "
+            f"<b>文件:</b> {file_html}{tier_extra_html}</p>"
             f"<p><b>已勾选球队指令 ({len(ti_items)}/{total_ti} 项，其余保持默认):</b> {ti_html}</p>"
             f"{ti_details_html}"
             f"<div class='table-wrap'><table><thead><tr><th>#</th><th>有球位置</th><th>有球角色</th><th>有球个人指令</th><th>无球位置</th><th>无球角色</th><th>无球个人指令</th></tr></thead>"
-            f"<tbody>{''.join(slot_trs)}</tbody></table></div></div>"
+            f"<tbody>{''.join(slot_trs)}</tbody></table></div>"
+            f"</div></details></td></tr>"
         )
 
-    top_row = champ_rows[0] if champ_rows else None
+    if not html_rows:
+        html_rows.append("<tr><td colspan='7' class='muted'>等待首批样本评估完成...</td></tr>")
+
+    opp_rows = []
+    for form, (gid, st) in best_vs_form.items():
+        g = archive.genomes[gid]
+        opp_rows.append(
+            f"<tr><td><code>{esc(form)}</code></td><td><code>{esc(g.shape_label)}</code></td>"
+            f"<td><code>{esc(gid[:8])}</code></td><td><b>{screening_score(st):.3f}</b></td>"
+            f"<td><b>{st.ppg:.2f} 分</b></td><td>{st.xpts:.2f} 分</td>"
+            f"<td>{st.xgd_pg:+.2f}</td><td>{st.matches} 场</td></tr>"
+        )
+
+    top_row = top_rows[0] if top_rows else None
     leader_kpi_val = esc(top_row["genome"].shape_label) if top_row else "筛选中"
     leader_kpi_sub = (
         f"综合分 {top_row['u'].composite_score:.3f} · 场均 {top_row['u'].ppg:.2f} 分 (折合38轮≈{round(top_row['u'].ppg * 38)}分) · 校准预期 {top_row['u'].cal_xpts:.2f} 分 · {top_row['u'].matches} 场"
@@ -591,9 +454,9 @@ def generate_reports(
     usage_html = ""
     if public_mode:
         usage_html = (
-            "<h2>五、FM27 游戏内加载与低 CA 选人说明</h2>"
+            "<h2>四、FM27 游戏内加载与低 CA 选人说明</h2>"
             "<div class='card'>"
-            "<p><b>1. 放置路径：</b>点击上方按钮下载 <code>.fmf</code> 战术文件，复制到 <code>文档\\Sports Interactive\\Football Manager 27\\tactics\\</code>，在游戏内 <b>战术页面 → 加载战术</b> 即可直接选用（所有文件均经过 FM27 原生序列化器往返校验）。</p>"
+            "<p><b>1. 放置路径：</b>点击上方榜单中的 <b>下载 .fmf</b> 按钮获取战术文件，复制到 <code>文档\\Sports Interactive\\Football Manager 27\\tactics\\</code>，在游戏内 <b>战术页面 → 加载战术</b> 即可直接选用（所有文件均经过 FM27 原生序列化器往返校验）。</p>"
             "<p><b>2. 评估基准说明：</b>弱队越级榜采用标准化低 CA 阵容（全队人均属性较 AI 强敌低约 15~20 CA / 约 1.5 点面板属性），对抗 12 种 FM27 内置 AI 主流阵型、主客场各半、同随机种子公平配对。</p>"
             "<p><b>3. 选人建议：</b>同档能力下优先挑选 <b>速度 (Pace)、爆发力 (Acceleration)、耐力 (Stamina)、弹跳 (Jumping Reach)</b> 与 <b>预判 (Anticipation)</b> 高的球员；赛前注意把主力战术熟练度练到 <b>75+</b>。</p>"
             "<p class='muted'><small>本页面每 5 分钟自动刷新，数据随后台马拉松寻优进度定时同步。</small></p>"
@@ -605,16 +468,12 @@ def generate_reports(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{refresh_meta}<title>FM27 (27.2.0) 多情境自动化战术寻优实时看板</title>
+{refresh_meta}<title>FM27 (27.2.0) 弱队越级自动化战术寻优看板</title>
 <style>
 body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:#ffffff;color:#0f172a;font-size:14px;margin:0;padding:28px 20px 48px;line-height:1.6;-webkit-font-smoothing:antialiased}}
 .wrap{{max-width:1240px;margin:0 auto}}
 h1{{color:#0f172a;font-size:26px;font-weight:700;letter-spacing:-0.015em;margin:0 0 18px;padding-bottom:14px;border-bottom:1px solid #cbd5e1}}
 h2{{color:#0f172a;font-size:18px;font-weight:700;margin:30px 0 12px;padding-left:10px;border-left:3px solid #1e3a8a}}
-h3{{color:#0f172a;font-size:16px;font-weight:700;margin:0 0 10px;display:flex;flex-wrap:wrap;align-items:center;gap:6px}}
-.gid-tag{{color:#475569;font-weight:500;font-size:13px}}
-.champ-badges{{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}}
-.champ-badge{{display:inline-block;background:#fefce8;color:#854d0e;border:1px solid #fde68a;border-radius:999px;padding:2px 10px;font-size:12.5px;font-weight:600}}
 .kpi-grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}}
 .kpi{{background:#f8fafc;border:1px solid #cbd5e1;border-top:3px solid #1e3a8a;border-radius:10px;padding:14px 16px}}
 .kpi-label{{color:#334155;font-size:13px;font-weight:600;margin-bottom:4px}}
@@ -637,7 +496,7 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 .dl-btn:hover{{background:#1e40af}}
 .repo-link{{color:#1d4ed8;text-decoration:none;font-weight:600;margin-left:8px}}
 .repo-link:hover{{text-decoration:underline}}
-.ti-details{{margin:10px 0 14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px}}
+.ti-details{{margin:10px 0 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px}}
 .ti-details summary{{cursor:pointer;color:#1e3a8a;font-size:13.5px;font-weight:600;user-select:none}}
 .ti-details summary:hover{{color:#1d4ed8}}
 .ti-groups{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:10px}}
@@ -649,16 +508,18 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 .ti-active b{{color:#0f172a;font-weight:600}}
 .ti-active span{{color:#1d4ed8;font-weight:600;background:#eff6ff;border:1px solid #bfdbfe;padding:1px 6px;border-radius:4px}}
 .ti-default b,.ti-default span{{color:#475569}}
-.top-rank-row>td{{padding:8px 12px 12px;background:#f8fafc;border-bottom:1px solid #cbd5e1}}
-.top-rank-row:hover>td{{background:#f8fafc}}
-.rank-details{{margin:0;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;padding:10px 14px}}
-.rank-details summary{{cursor:pointer;color:#1e3a8a;font-size:13.5px;font-weight:600;user-select:none}}
-.rank-details summary:hover{{color:#1d4ed8}}
-.rank-table-wrap{{overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:10px;border:1px solid #cbd5e1;border-radius:8px;background:#ffffff}}
-.rank-subtable{{width:100%;min-width:640px;border-collapse:collapse;background:#ffffff}}
-.rank-subtable th{{background:#f1f5f9;color:#0f172a;font-size:12.5px;padding:8px 10px}}
-.rank-subtable td{{font-size:13px;padding:8px 10px;color:#1e293b}}
-.rank-pill{{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12.5px;font-weight:700;border:1px solid #cbd5e1;background:#f8fafc;color:#334155}}
+tr.tactic-row>td{{border-bottom:none;padding-bottom:6px}}
+tr.cfg-row>td{{padding:2px 12px 12px;background:#f8fafc;border-bottom:1px solid #cbd5e1}}
+tr.cfg-row:hover>td{{background:#f8fafc}}
+tbody tr.cfg-row:last-child>td{{border-bottom:none}}
+.cfg-details{{margin:0;background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:7px 12px}}
+.cfg-details summary{{cursor:pointer;color:#1e3a8a;font-size:13px;font-weight:600;user-select:none}}
+.cfg-details summary:hover{{color:#1d4ed8}}
+.cfg-body{{margin-top:10px;padding-top:10px;border-top:1px solid #e2e8f0;font-size:13.5px}}
+.cfg-body p{{margin:0 0 8px}}
+.cfg-body .table-wrap{{margin:10px 0 2px}}
+.rank-pill{{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12.5px;font-weight:700;border:1px solid #cbd5e1;background:#f8fafc;color:#334155}}
+.rank-pill.rank-1{{background:#fef9c3;border-color:#facc15;color:#854d0e}}
 .rank-pill.rank-2{{background:#e2e8f0;border-color:#cbd5e1;color:#0f172a}}
 .rank-pill.rank-3{{background:#fef3c7;border-color:#fde68a;color:#92400e}}
 .rank-pill.rank-n{{background:#f8fafc;border-color:#cbd5e1;color:#334155}}
@@ -666,7 +527,7 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
 </style>
 </head>
 <body><div class="wrap">
-<h1>FM27 (27.2.0) 多情境自动化战术寻优报告</h1>
+<h1>FM27 (27.2.0) 弱队越级自动化战术寻优看板</h1>
 <div class="kpi-grid">
   <div class="kpi"><div class="kpi-label">运行状态</div><div class="kpi-val">{esc(status_str)}</div><div class="kpi-sub"><code>{esc(mode_str)}</code> · 第 {cycle_num} 轮 / 第 {gen_num} 代</div></div>
   <div class="kpi"><div class="kpi-label">已实测原生比赛</div><div class="kpi-val">{archive.total_matches():,} 场</div><div class="kpi-sub">吞吐 {rate:.2f} 场/秒 ({rate*3600:.0f} 场/小时)</div></div>
@@ -685,19 +546,17 @@ code{{background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 6px;border-radius:
     <li><b>4. 反偏科短板分：</b>把打 12 种 AI 阵型里最差 2 项的平均分计入 <b>12%</b> 权重，逼程序炼出打主流阵型都不虚的万金油神阵。</li>
   </ul>
 </div>
-<h2>一、多情境冠军矩阵（弱队低 CA 越级为核心）</h2>
+<h2>一、低 CA 弱队越级强阵榜 TOP 10</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>情境定位</th><th>阵型变化</th><th title="方案A综合评分：弱队xG挤水校准 + 随样本递增加重真实PPG + 扣减统计误差 + 12%最差2阵型短板分">综合分</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th>{even_th}{fav_th}<th>战术文件</th></tr></thead>
+<thead><tr><th>排名</th><th>阵型变化</th><th title="方案A综合评分：弱队xG挤水校准 + 随样本递增加重真实PPG + 扣减统计误差 + 12%最差2阵型短板分">综合分</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th><th>战术文件</th></tr></thead>
 <tbody>{''.join(html_rows)}</tbody>
 </table></div>
 <h2>二、AI 常见阵型对位克制表（弱队越级）</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>对手阵型</th><th>最佳应对阵型</th><th>冠军 ID</th><th title="按方案A计算的对阵该单一AI阵型的综合得分">综合分</th><th>弱队场均得分</th><th title="按每场射门机会质量估算的应得分数，过滤运气成分">预期场均得分</th><th title="每场创造预期进球减去送出预期失球，越偏正说明场面越占优">场均预期净胜球</th><th>实测场次</th></tr></thead>
+<thead><tr><th>对手阵型</th><th>最佳应对阵型</th><th>战术 ID</th><th title="按方案A计算的对阵该单一AI阵型的综合得分">综合分</th><th>弱队场均得分</th><th title="按每场射门机会质量估算的应得分数，过滤运气成分">预期场均得分</th><th title="每场创造预期进球减去送出预期失球，越偏正说明场面越占优">场均预期净胜球</th><th>实测场次</th></tr></thead>
 <tbody>{''.join(opp_rows)}</tbody>
 </table></div>
-<h2>三、各冠军战术详细配置</h2>
-{''.join(detail_blocks)}
-<h2>四、全阵型家族遍历进度与各流派榜首</h2>
+<h2>三、全阵型家族遍历进度与各流派榜首</h2>
 <div class="meta">
   <b>系统化阵型遍历统计:</b>
   核心经典与现代双阶段 <b>{cov['core_covered']}/{cov['core_total']}</b> ({_pct(cov['core_covered'], cov['core_total'])}) ·

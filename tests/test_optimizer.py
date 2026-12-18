@@ -918,8 +918,11 @@ class TestPublicReportAndPublisher(unittest.TestCase):
             self.assertIn("攻防转换", html_txt)
             self.assertIn("无球阶段", html_txt)
             self.assertIn("background:#ffffff", html_txt)
-            self.assertIn("class='champ-badges'", html_txt)
-            self.assertIn("<h3>冠军 #1 · 弱队越级总冠军（无限制双阶段）", html_txt)
+            self.assertIn("一、低 CA 弱队越级强阵榜 TOP 10", html_txt)
+            self.assertIn("class='cfg-details'", html_txt)
+            self.assertIn("展开 #1", html_txt)
+            self.assertNotIn("多情境冠军矩阵", html_txt)
+            self.assertNotIn("各冠军战术详细配置", html_txt)
             self.assertNotIn("#94a3b8", html_txt)
             self.assertNotIn("#64748b", html_txt)
             for content in (html_txt, md_txt):
@@ -2353,21 +2356,25 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 git_push=False,
                 min_matches_override=8,
             )
-            self.assertGreaterEqual(pub["exported_fmf_count"], 10)
+            self.assertEqual(pub["exported_fmf_count"], 10)
             for gid in top10_gids:
                 self.assertTrue((docs_dir / "exports" / exported[gid].name).is_file())
 
             html_txt = (docs_dir / "index.html").read_text(encoding="utf8")
             md_txt = (docs_dir / "report.md").read_text(encoding="utf8")
-            self.assertIn("<details class='rank-details'>", html_txt)
-            self.assertIn("展开弱队越级总榜 第 2 ~ 10 名", html_txt)
-            for r in range(2, 11):
+            self.assertEqual(html_txt.count("<details class='cfg-details'>"), 10)
+            self.assertIn("一、低 CA 弱队越级强阵榜 TOP 10", html_txt)
+            self.assertIn("## 一、低 CA 弱队越级强阵榜 TOP 10", md_txt)
+            for r in range(1, 11):
                 self.assertIn(f">{'#'}{r}</span>", html_txt)
+                self.assertIn(f"展开 #{r} ", html_txt)
                 self.assertIn(f"| #{r} |", md_txt)
-            for gid in top10_gids[1:]:
+                self.assertIn(f"<details><summary>展开 #{r} ", md_txt)
+            for gid in top10_gids:
                 self.assertIn(exported[gid].name, html_txt)
                 self.assertIn(exported[gid].name, md_txt)
-            self.assertIn("### 弱队越级总榜 TOP 10", md_txt)
+            self.assertNotIn("多情境冠军矩阵", html_txt)
+            self.assertNotIn("各冠军战术详细配置", html_txt)
             self.assertNotIn("实用四后卫越级冠军", html_txt)
             self.assertNotIn("无球换位 / 复杂度", html_txt)
             self.assertNotIn("无球换位:", html_txt)

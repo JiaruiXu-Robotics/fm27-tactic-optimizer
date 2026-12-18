@@ -455,21 +455,6 @@ def publish_run_to_docs(
 
         exported_for_docs: dict[str, Path] = {}
         keep_names: set[str] = set()
-        for niche_key, (gid, _, _) in niches.items():
-            if gid in exported_for_docs:
-                continue
-            src_fmf = _match_exported_fmf(
-                run_exports_dir,
-                gid,
-                expected_niche_key=niche_key,
-                expected_shape_label=archive.genomes[gid].shape_label,
-            )
-            if src_fmf is not None:
-                dst_fmf = docs_exports_dir / src_fmf.name
-                _atomic_copy_bytes(src_fmf.read_bytes(), dst_fmf)
-                exported_for_docs[gid] = dst_fmf
-                keep_names.add(src_fmf.name)
-
         top_underdog = archive.top_underdog_overall(
             limit=10,
             min_matches_override=min_matches_override,
@@ -478,10 +463,11 @@ def publish_run_to_docs(
         for rank, (gid, _, _) in enumerate(top_underdog, 1):
             if gid in exported_for_docs:
                 continue
+            expected_key = "underdog_overall" if rank == 1 else f"underdog_top{rank}"
             src_fmf = _match_exported_fmf(
                 run_exports_dir,
                 gid,
-                expected_niche_key=f"underdog_top{rank}",
+                expected_niche_key=expected_key,
                 expected_shape_label=archive.genomes[gid].shape_label,
             )
             if src_fmf is not None:
