@@ -49,7 +49,8 @@ def _high_scoring_score(stats: TacticStats) -> float:
     return screening_score(stats) + 0.30 * eff_gf
 
 
-ARCHIVE_NICHE_VERSION = 2
+ARCHIVE_NICHE_VERSION = 3
+LEADERBOARD_MIN_MATCHES = 720
 
 PRIMARY_UNDERDOG_NICHES: tuple[NicheSpec, ...] = (
     NicheSpec(
@@ -394,17 +395,24 @@ class OptimizerArchive:
         *,
         min_matches_override: int | None = None,
         dedupe_by_shape: bool = True,
+        leaderboard_min_matches: int = LEADERBOARD_MIN_MATCHES,
     ) -> list[tuple[str, float, TacticStats]]:
-        """Return ranked underdog_overall leaderboard using the same tier-floor math as compute_niches."""
+        """Return ranked underdog_overall leaderboard with an optional strict match gate."""
         lim = max(0, int(limit))
         if lim == 0 or not self.genomes:
             return []
         spec = PRIMARY_UNDERDOG_NICHES[0]
         req_matches = min_matches_override if min_matches_override is not None else spec.min_matches
         max_underdog_matches = max((len(self.rows_for(gid, "underdog")) for gid in self.genomes), default=0)
-        tier_floor = req_matches
-        if max_underdog_matches >= 24:
-            tier_floor = max(req_matches, min(180, int(max_underdog_matches * 0.45)))
+        strict_gate = leaderboard_min_matches > 0 and max_underdog_matches >= leaderboard_min_matches
+        if strict_gate:
+            eff_min = max(req_matches, int(leaderboard_min_matches))
+            tier_floor = eff_min
+        else:
+            eff_min = req_matches
+            tier_floor = req_matches
+            if max_underdog_matches >= 24:
+                tier_floor = max(req_matches, min(180, int(max_underdog_matches * 0.45)))
 
         primary: list[tuple[str, float, TacticStats]] = []
         fallback: list[tuple[str, float, TacticStats]] = []
@@ -413,14 +421,14 @@ class OptimizerArchive:
                 continue
             rows = self.rows_for(gid, spec.tier)
             n = len(rows)
-            if n < req_matches:
+            if n < eff_min:
                 continue
             st = aggregate_matches(rows)
             sc = spec.objective(st)
             entry = (gid, sc, st)
             if n >= tier_floor:
                 primary.append(entry)
-            else:
+            elif not strict_gate:
                 fallback.append(entry)
 
         primary.sort(key=lambda item: (item[1], item[2].matches, item[0]), reverse=True)
@@ -438,6 +446,37 @@ class OptimizerArchive:
             if len(results) >= lim:
                 break
         return results
+
+    def best_by_formation_family(
+        self,
+        *,
+        preferred_min_matches: int = LEADERBOARD_MIN_MATCHES,
+    ) -> list[dict[str, Any]]:
+        """Compute coverage stats and the best underdog tactic for every formation family."""
+        rows: list[dict[str, Any]] = []
+        for fam in _genome_mod.FORMATION_FAMILY_SPECS:
+            matched: list[tuple[str, TacticGenome, TacticStats]] = []
+            shapes_in_fam: set[str] = set()
+            for gid, g in self.genomes.items():
+                if fam.matches(g):
+                    shapes_in_fam.add(g.shape_label)
+                    matched.append((gid, g, self.stats_for(gid, "underdog")))
+            tested = [m for m in matched if m[2].matches > 0]
+            pool_720 = [m for m in tested if preferred_min_matches > 0 and m[2].matches >= preferred_min_matches]
+            pool_s2b = [m for m in tested if m[2].matches >= 180]
+            pool_s2 = [m for m in tested if m[2].matches >= 96]
+            pool_s1 = [m for m in tested if m[2].matches >= 24]
+            pool = pool_720 or pool_s2b or pool_s2 or pool_s1 or tested
+            best_entry = max(pool, key=lambda m: (screening_score(m[2]), m[2].matches, m[0])) if pool else None
+            rows.append(
+                {
+                    "fam": fam,
+                    "tested_count": len(tested),
+                    "unique_shapes": len(shapes_in_fam),
+                    "best": best_entry,
+                }
+            )
+        return rows
 
     def best_by_opponent_formation(
         self,

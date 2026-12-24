@@ -12,7 +12,7 @@ import optimizer.scoring as _scoring_mod
 if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
     _scoring_mod = importlib.reload(_scoring_mod)
 import optimizer.archive as _archive_mod
-if getattr(_archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 2 or not hasattr(_archive_mod.OptimizerArchive, "top_underdog_overall"):
+if getattr(_archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 3 or not hasattr(_archive_mod.OptimizerArchive, "best_by_formation_family"):
     _archive_mod = importlib.reload(_archive_mod)
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 import optimizer.genome as _genome_mod
@@ -143,28 +143,7 @@ def generate_reports(
     best_vs_form = archive.best_by_opponent_formation(top_gids, tier="underdog", min_matches_per_formation=1)
     cov = _genome_mod.compute_formation_coverage_stats(list(archive.genomes.values()))
 
-    family_rows: list[dict[str, Any]] = []
-    for fam in _genome_mod.FORMATION_FAMILY_SPECS:
-        matched: list[tuple[str, TacticGenome, TacticStats]] = []
-        shapes_in_fam: set[str] = set()
-        for gid, g in archive.genomes.items():
-            if fam.matches(g):
-                shapes_in_fam.add(g.shape_label)
-                matched.append((gid, g, archive.stats_for(gid, "underdog")))
-        tested = [m for m in matched if m[2].matches > 0]
-        pool_s2b = [m for m in tested if m[2].matches >= 180]
-        pool_s2 = [m for m in tested if m[2].matches >= 96]
-        pool_s1 = [m for m in tested if m[2].matches >= 24]
-        pool = pool_s2b or pool_s2 or pool_s1 or tested
-        best_entry = max(pool, key=lambda m: (screening_score(m[2]), m[2].matches)) if pool else None
-        family_rows.append(
-            {
-                "fam": fam,
-                "tested_count": len(tested),
-                "unique_shapes": len(shapes_in_fam),
-                "best": best_entry,
-            }
-        )
+    family_rows = archive.best_by_formation_family()
 
     status_str = str(run_summary.get("status", "已完成"))
     mode_str = str(run_summary.get("mode", "-"))
@@ -197,12 +176,12 @@ def generate_reports(
     md_lines.append("> **综合分怎么算？（方案 A · 科学全能评分）**")
     md_lines.append("> - **1. 挤干 `xG`（预期进球）水分**：按 6.8 万+ 场弱队实测转化率，将弱队 `xGF`（我方预期进球）按 `×0.89`、`xGA`（我方预期失球）按 `×1.13` 折算，算出更真实的校准版 `xPts`（预期场均得分），剔除“门户大开互捅”虚高阵。")
     md_lines.append("> - **2. 场次越多越看真拿分**：24 场初筛偏重校准版 `xPts`（预期场均得分，占 75%），踢满 240 场定榜后平滑过渡为 **60% `PPG`（实际场均拿分）＋ 40% 校准版 `xPts`（预期场均得分）** ＋ 实际 `GD`（场均净胜球）微调。")
-    md_lines.append("> - **3. 大样本保底 + TOP 10 终审 3,000 场**：扣减 `0.5 × SE`（统计波动误差），且每轮马拉松自动把 TOP 10 未满 3,000 场的阵型按每次 +240 场持续深测至 **3,000 场**（同随机种子均衡主客场），压低小样本手气方差。")
+    md_lines.append("> - **3. 720 场上榜门槛 + TOP 10 终审 3,000 场**：扣减 `0.5 × SE`（统计波动误差）；须踢满 **720 场**方能正式进入 TOP 10（未满 720 场的高分新阵先在后台候补区自动加赛验真），正式登榜后每轮马拉松自动按 +240 场持续深测至 **3,000 场**（同随机种子均衡主客场）。")
     md_lines.append("> - **4. 反偏科短板分**：把打 12 种 AI 阵型里最差 2 项的平均表现计入 **12%** 权重，筛出打主流阵型不掉链子的万金油神阵。")
     md_lines.append("")
     md_lines.append("## 一、低 CA 弱队越级强阵榜 TOP 10")
     md_lines.append("")
-    md_lines.append("（同双阶段阵型仅保留最强版本；每套阵型下方均可展开查看完整球队指令与双阶段 11 人配置）")
+    md_lines.append("（上榜门槛：须踢满 **720 场**方能正式进入 TOP 10；同双阶段阵型仅保留最强版本；未满 720 场的高分新阵先在后台候补区自动加赛验真，正式登榜后继续每轮 +240 场深测至 3,000 场。每套阵型下方均可展开查看完整球队指令与双阶段 11 人配置）")
     md_lines.append("")
     md_lines.append(
         "| 排名 | 阵型变化 (有球→无球) | ID | 综合分 | 弱队场均得分 | 折合38轮 | 胜率 | 场均进/失球 | 导出文件 |"
@@ -293,8 +272,8 @@ def generate_reports(
         f"**累计独立双阶段**: {cov['unique_dual_pairs']} 种"
     )
     md_lines.append("")
-    md_lines.append("| 阵型流派 | 已测方案 / 独立阵型 | 当前该流派榜首 | 综合分 | 弱队场均得分 (样本) | 预期场均得分 | 换位人数 |")
-    md_lines.append("|---|---:|---|---:|---:|---:|---:|")
+    md_lines.append("| 阵型流派 | 已测方案 / 独立阵型 | 当前该流派榜首 | 综合分 | 弱队场均得分 (样本) | 预期场均得分 | 换位人数 | 导出文件 |")
+    md_lines.append("|---|---:|---|---:|---:|---:|---:|---|")
     for fr in family_rows:
         fam = fr["fam"]
         best_entry = fr["best"]
@@ -305,14 +284,18 @@ def generate_reports(
             ppg_cell = f"{bst.ppg:.2f} 分 ({bst.matches}场)"
             xpts_cell = f"{bst.xpts:.2f} 分"
             shift_cell = f"{bg.phase_shift_count} 人"
+            exp_p = exported_files.get(bgid)
+            exp_name = exp_p.name if exp_p else "-"
+            exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
         else:
             lead_cell = "待遍历"
             comp_cell = "-"
             ppg_cell = "-"
             xpts_cell = "-"
             shift_cell = "-"
+            exp_cell = "-"
         md_lines.append(
-            f"| **{fam.title}** | {fr['tested_count']} 套 / {fr['unique_shapes']} 种 | {lead_cell} | {comp_cell} | {ppg_cell} | {xpts_cell} | {shift_cell} |"
+            f"| **{fam.title}** | {fr['tested_count']} 套 / {fr['unique_shapes']} 种 | {lead_cell} | {comp_cell} | {ppg_cell} | {xpts_cell} | {shift_cell} | {exp_cell} |"
         )
     md_lines.append("")
 
@@ -542,11 +525,12 @@ tbody tr.cfg-row:last-child>td{{border-bottom:none}}
   <ul>
     <li><b>1. 挤干 xG（预期进球）水分：</b>按 6.8 万+ 场弱队实测转化率，将弱队 <code>xGF</code>（我方预期进球）按 <code>×0.89</code>、<code>xGA</code>（我方预期失球）按 <code>×1.13</code> 折算，得出更真实的校准版 <code>xPts</code>（预期场均得分），剔除“门户大开互捅”虚高阵。</li>
     <li><b>2. 场次越多越看真拿分：</b>24 场初筛偏重校准版 <code>xPts</code>（预期场均得分，占 75%），踢满 240 场定榜后平滑切至 <b>60% <code>PPG</code>（实际场均拿分）＋ 40% 校准版 <code>xPts</code>（预期场均得分）</b> ＋ 实际 <code>GD</code>（场均净胜球）微调。</li>
-    <li><b>3. 大样本保底 + TOP 10 终审 3,000 场：</b>扣减 <code>0.5 × SE</code>（统计波动误差），且每轮马拉松自动把 TOP 10 未满 3,000 场的阵型每次追加 240 场均衡主客场深测直至 <b>3,000 场</b>，彻底挤掉运气冲榜水分。</li>
+    <li><b>3. 720 场上榜门槛 + TOP 10 终审 3,000 场：</b>扣减 <code>0.5 × SE</code>（统计波动误差）；须踢满 <b>720 场</b>方能正式进入 TOP 10（未满 720 场的高分新阵先在后台候补区自动加赛验真），正式登榜后每轮马拉松自动按每次 +240 场均衡主客场深测至 <b>3,000 场</b>。</li>
     <li><b>4. 反偏科短板分：</b>把打 12 种 AI 阵型里最差 2 项的平均分计入 <b>12%</b> 权重，逼程序炼出打主流阵型都不虚的万金油神阵。</li>
   </ul>
 </div>
 <h2>一、低 CA 弱队越级强阵榜 TOP 10</h2>
+<p class="muted" style="margin:0 0 8px"><small>上榜门槛：须踢满 720 场方能正式进入 TOP 10（同双阶段阵型取最强版本）；未满 720 场的高分新阵先在后台候补区自动加赛验真，正式登榜后继续每轮 +240 场深测至 3,000 场。</small></p>
 <div class="table-wrap"><table>
 <thead><tr><th>排名</th><th>阵型变化</th><th title="方案A综合评分：弱队xG挤水校准 + 随样本递增加重真实PPG + 扣减统计误差 + 12%最差2阵型短板分">综合分</th><th title="赢3平1输0的平均得分，越高越强；±后面是大样本误差范围">弱队场均得分 (误差)</th><th>胜率</th><th title="每场实际进球与失球；下一行是按射门机会质量算的预期进/失球">场均进 / 失球</th><th>战术文件</th></tr></thead>
 <tbody>{''.join(html_rows)}</tbody>
@@ -566,7 +550,7 @@ tbody tr.cfg-row:last-child>td{{border-bottom:none}}
   独立双阶段组合 <b>{cov['unique_dual_pairs']}</b> 种
 </div>
 <div class="table-wrap"><table>
-<thead><tr><th>阵型流派</th><th>已测方案 / 独立阵型</th><th>当前该流派榜首</th><th title="方案A综合评分">综合分</th><th>弱队场均得分 (样本)</th><th>预期场均得分</th><th>换位人数</th></tr></thead>
+<thead><tr><th>阵型流派</th><th>已测方案 / 独立阵型</th><th>当前该流派榜首</th><th title="方案A综合评分">综合分</th><th>弱队场均得分 (样本)</th><th>预期场均得分</th><th>换位人数</th><th>战术文件</th></tr></thead>
 <tbody>{''.join(
     f"<tr><td><b>{esc(fr['fam'].title)}</b><br><small>{esc(fr['fam'].description)}</small></td>"
     f"<td>{fr['tested_count']} 套 / {fr['unique_shapes']} 种</td>"
@@ -576,8 +560,13 @@ tbody tr.cfg-row:last-child>td{{border-bottom:none}}
         f"<td><b>{fr['best'][2].ppg:.2f} 分</b><br><small>实测 {fr['best'][2].matches} 场 · 折合38轮≈{round(fr['best'][2].ppg * 38)}分</small></td>"
         f"<td>{fr['best'][2].xpts:.2f} 分</td>"
         f"<td>{fr['best'][1].phase_shift_count} 人</td>"
+        + (
+            f"<td><a class=\"dl-btn\" href=\"{esc(prefix + exported_files[fr['best'][0]].name)}\" download>下载 .fmf</a><br><small><code>{esc(exported_files[fr['best'][0]].name)}</code></small></td>"
+            if exported_files.get(fr["best"][0]) is not None
+            else ("<td><span class='muted'>待同步</span></td>" if public_mode else "<td>-</td>")
+        )
         if fr["best"] is not None
-        else "<td><span class='muted'>待遍历</span></td><td>-</td><td>-</td><td>-</td><td>-</td>"
+        else "<td><span class='muted'>待遍历</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>"
     )
     + "</tr>"
     for fr in family_rows

@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from optimizer.archive import (
+    LEADERBOARD_MIN_MATCHES,
     MULTI_TIER_NICHES,
     PRIMARY_UNDERDOG_NICHES,
     NicheSpec,
@@ -59,6 +60,8 @@ class ModeConfig:
     top10_deep_target_matches: int = 0
     top10_deep_step_matches: int = 0
     top10_deep_limit: int = 10
+    top10_leaderboard_min_matches: int = LEADERBOARD_MIN_MATCHES
+    top10_challenger_limit: int = 0
 
 
 MODE_PRESETS: dict[str, ModeConfig] = {
@@ -144,6 +147,8 @@ MODE_PRESETS: dict[str, ModeConfig] = {
         top10_deep_target_matches=3000,
         top10_deep_step_matches=240,
         top10_deep_limit=10,
+        top10_leaderboard_min_matches=LEADERBOARD_MIN_MATCHES,
+        top10_challenger_limit=5,
     ),
 }
 
@@ -350,9 +355,15 @@ def _export_champions(
         min_matches_override=min_matches_override,
         dedupe_by_shape=True,
     )
-    export_targets: list[tuple[str, str]] = [(niche_key, gid) for niche_key, (gid, _, _) in niches.items()]
-    for rank, (gid, _, _) in enumerate(top_underdog, 1):
-        export_targets.append((f"underdog_top{rank}", gid))
+    export_targets: list[tuple[str, str]] = [
+        ("underdog_overall" if rank == 1 else f"underdog_top{rank}", gid)
+        for rank, (gid, _, _) in enumerate(top_underdog, 1)
+    ]
+    for niche_key, (gid, _, _) in niches.items():
+        export_targets.append((niche_key, gid))
+    for fr in archive.best_by_formation_family():
+        if fr["best"] is not None:
+            export_targets.append((f"family_{fr['fam'].key}", fr["best"][0]))
 
     exported: dict[str, Path] = {}
     attempted: set[str] = set()
@@ -1171,32 +1182,32 @@ def validate_top10_deep(
     step_matches: int = 240,
     top_k: int = 10,
     min_matches_override: int | None = None,
+    leaderboard_min_matches: int = LEADERBOARD_MIN_MATCHES,
+    challenger_limit: int = 5,
     cooldown_seconds: float = 0.0,
     budget_fn: Callable[[], bool] | None = None,
     checkpoint_fn: Callable[[], None] | None = None,
     base_seed: int = TOP10_DEEP_BASE_SEED,
 ) -> int:
-    """Incrementally validate Top-K underdog leaderboard entries on shared CRN seeds up to target_matches."""
+    """Validate Top-K official entries up to target_matches and qualify <gate challengers up to leaderboard_min_matches."""
     if target_matches <= 0 or top_k <= 0 or not opponents or (budget_fn is not None and budget_fn()):
         return 0
 
-    top_entries = archive.top_underdog_overall(
+    official_top = archive.top_underdog_overall(
         limit=top_k,
         min_matches_override=min_matches_override,
         dedupe_by_shape=True,
+        leaderboard_min_matches=leaderboard_min_matches,
     )
-    if not top_entries:
+    if not official_top and (leaderboard_min_matches <= 0 or challenger_limit <= 0):
         return 0
 
     cycle_unit = max(1, 2 * len(opponents))
-    deep_sched = build_schedule(opponents, "underdog", target_matches + cycle_unit, base_seed=base_seed)
+    max_sched_target = max(target_matches, leaderboard_min_matches)
+    deep_sched = build_schedule(opponents, "underdog", max_sched_target + cycle_unit, base_seed=base_seed)
 
-    plan: list[tuple[int, str, int, list[dict[str, Any]]]] = []
-    for rank, (gid, _, u_st) in enumerate(top_entries, 1):
-        cur_n = u_st.matches
-        if cur_n >= target_matches:
-            continue
-        remaining = target_matches - cur_n
+    def _collect_missing(gid: str, goal: int, cur_n: int) -> list[dict[str, Any]]:
+        remaining = goal - cur_n
         raw_add = remaining if step_matches <= 0 else min(step_matches, remaining)
         add_n = ((raw_add + cycle_unit - 1) // cycle_unit) * cycle_unit
         existing = archive.match_keys_for(gid, "underdog")
@@ -1207,30 +1218,74 @@ def validate_top10_deep(
                 missing_slots.append(slot)
                 if len(missing_slots) >= add_n:
                     break
+        return missing_slots
+
+    plan: list[tuple[str, str, str, int, int, list[dict[str, Any]]]] = []
+    for rank, (gid, _, u_st) in enumerate(official_top, 1):
+        cur_n = u_st.matches
+        if cur_n >= target_matches:
+            continue
+        missing_slots = _collect_missing(gid, target_matches, cur_n)
         if missing_slots:
-            plan.append((rank, gid, cur_n, missing_slots))
+            plan.append((f"Top10-#{rank}", f"Cycle{cycle_idx}-Top10Deep-R{rank}", gid, cur_n, target_matches, missing_slots))
+
+    if leaderboard_min_matches > 0 and challenger_limit > 0:
+        official_gids = {gid for gid, _, _ in official_top}
+        official_score_by_shape = {archive.genomes[gid].shape_label: sc for gid, sc, _ in official_top}
+        cutoff_score = official_top[-1][1] if len(official_top) >= top_k else -1e9
+        cand_floor = max(min_matches_override or 0, min(180, leaderboard_min_matches))
+        unfiltered = archive.top_underdog_overall(
+            limit=top_k + challenger_limit * 4,
+            min_matches_override=cand_floor,
+            dedupe_by_shape=True,
+            leaderboard_min_matches=0,
+        )
+        challengers: list[tuple[str, float, Any]] = []
+        for gid, sc, u_st in unfiltered:
+            if gid in official_gids or u_st.matches >= leaderboard_min_matches:
+                continue
+            shape = archive.genomes[gid].shape_label
+            threshold = official_score_by_shape[shape] if shape in official_score_by_shape else cutoff_score
+            if sc > threshold:
+                challengers.append((gid, sc, u_st))
+                if len(challengers) >= challenger_limit:
+                    break
+        for q_idx, (gid, _, u_st) in enumerate(challengers, 1):
+            cur_n = u_st.matches
+            missing_slots = _collect_missing(gid, leaderboard_min_matches, cur_n)
+            if missing_slots:
+                plan.append(
+                    (
+                        f"候补Q{q_idx}",
+                        f"Cycle{cycle_idx}-Challenger-Q{q_idx}",
+                        gid,
+                        cur_n,
+                        leaderboard_min_matches,
+                        missing_slots,
+                    )
+                )
 
     if not plan:
         print(
-            f"[Cycle{cycle_idx}-Top10Deep] 当前 Top {len(top_entries)} 已全部达到 {target_matches} 场深度验证标准，跳过本轮加赛",
+            f"[Cycle{cycle_idx}-Top10Deep] 当前 Top {len(official_top)} 已全部达到 {target_matches} 场深度验证标准且无待验候补，跳过本轮加赛",
             flush=True,
         )
         return 0
 
-    total_planned = sum(len(slots) for _, _, _, slots in plan)
+    total_planned = sum(len(slots) for _, _, _, _, _, slots in plan)
     step_desc = f"单套上限 {step_matches} 场" if step_matches > 0 else "单套全部补齐"
     print(
-        f"[Cycle{cycle_idx}-Top10Deep] 开始 Top {len(top_entries)} 终审深度加赛："
-        f"{len(plan)} 套待补测至目标 {target_matches} 场（本轮合计 {total_planned} 场，{step_desc}）...",
+        f"[Cycle{cycle_idx}-Top10Deep] 开始 Top {len(official_top)} 终审深度加赛 + 候补资格验证："
+        f"共 {len(plan)} 套（本轮合计 {total_planned} 场，{step_desc}）...",
         flush=True,
     )
     total_recorded = 0
-    for rank, gid, cur_n, slots in plan:
+    for tag, label, gid, cur_n, goal, slots in plan:
         if budget_fn is not None and budget_fn():
             break
         shape = archive.genomes[gid].shape_label
         print(
-            f"  -> #{rank} {shape} ({gid[:8]}): {cur_n} -> {cur_n + len(slots)} / {target_matches} 场",
+            f"  -> {tag} {shape} ({gid[:8]}): {cur_n} -> {cur_n + len(slots)} / {goal} 场",
             flush=True,
         )
         recorded = _evaluate_missing(
@@ -1240,7 +1295,7 @@ def validate_top10_deep(
             [gid],
             slots,
             work_dir,
-            f"Cycle{cycle_idx}-Top10Deep-R{rank}",
+            label,
             cooldown_seconds=cooldown_seconds,
             checkpoint_fn=checkpoint_fn,
         )
@@ -1336,6 +1391,8 @@ def run_optimization(args: argparse.Namespace) -> Path:
     eff_final_tier = 12 if tight_budget else cfg.final_per_tier
     eff_top10_target = 24 if tight_budget else cfg.top10_deep_target_matches
     eff_top10_step = 12 if tight_budget else cfg.top10_deep_step_matches
+    eff_top10_lb_min = 0 if tight_budget else cfg.top10_leaderboard_min_matches
+    eff_top10_challengers = 0 if tight_budget else cfg.top10_challenger_limit
 
     checkpointer = LiveCheckpointer(
         bridge=bridge,
@@ -1513,6 +1570,8 @@ def run_optimization(args: argparse.Namespace) -> Path:
                         step_matches=eff_top10_step,
                         top_k=cfg.top10_deep_limit,
                         min_matches_override=eff_s1,
+                        leaderboard_min_matches=eff_top10_lb_min,
+                        challenger_limit=eff_top10_challengers,
                         cooldown_seconds=cooldown_sec,
                         budget_fn=lambda: budget_exhausted(0.98),
                         checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),

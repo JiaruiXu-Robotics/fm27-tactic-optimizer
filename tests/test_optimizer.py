@@ -2347,6 +2347,13 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 self.assertIn(gid, exported)
                 self.assertTrue(exported[gid].is_file())
             self.assertTrue(exported[top10_gids[0]].name.startswith("FM27_underdog_overall_"))
+            family_leader_gids = {
+                fr["best"][0] for fr in arch.best_by_formation_family() if fr["best"] is not None
+            }
+            expected_fmf_gids = set(top10_gids) | family_leader_gids
+            for gid in family_leader_gids:
+                self.assertIn(gid, exported)
+                self.assertTrue(exported[gid].is_file())
             arch.close()
 
             pub = publish_run_to_docs(
@@ -2356,8 +2363,8 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 git_push=False,
                 min_matches_override=8,
             )
-            self.assertEqual(pub["exported_fmf_count"], 10)
-            for gid in top10_gids:
+            self.assertEqual(pub["exported_fmf_count"], len(expected_fmf_gids))
+            for gid in expected_fmf_gids:
                 self.assertTrue((docs_dir / "exports" / exported[gid].name).is_file())
 
             html_txt = (docs_dir / "index.html").read_text(encoding="utf8")
@@ -2365,12 +2372,14 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertEqual(html_txt.count("<details class='cfg-details'>"), 10)
             self.assertIn("一、低 CA 弱队越级强阵榜 TOP 10", html_txt)
             self.assertIn("## 一、低 CA 弱队越级强阵榜 TOP 10", md_txt)
+            self.assertIn("<th>战术文件</th>", html_txt)
+            self.assertIn("| 导出文件 |", md_txt)
             for r in range(1, 11):
                 self.assertIn(f">{'#'}{r}</span>", html_txt)
                 self.assertIn(f"展开 #{r} ", html_txt)
                 self.assertIn(f"| #{r} |", md_txt)
                 self.assertIn(f"<details><summary>展开 #{r} ", md_txt)
-            for gid in top10_gids:
+            for gid in expected_fmf_gids:
                 self.assertIn(exported[gid].name, html_txt)
                 self.assertIn(exported[gid].name, md_txt)
             self.assertNotIn("多情境冠军矩阵", html_txt)
@@ -2561,6 +2570,266 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             self.assertEqual(rec3, 0)
             self.assertEqual(bridge.calls, [])
             arch.close()
+
+    def test_leaderboard_min_matches_720_gate_and_challenger_qualification(self) -> None:
+        from optimizer.archive import LEADERBOARD_MIN_MATCHES
+        from optimizer.search import validate_top10_deep
+
+        self.assertEqual(LEADERBOARD_MIN_MATCHES, 720)
+        self.assertEqual(MODE_PRESETS["marathon"].top10_leaderboard_min_matches, 720)
+        self.assertEqual(MODE_PRESETS["marathon"].top10_challenger_limit, 5)
+
+        seeds = build_initial_seeds(self.domain)
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS[:4]]
+        opp_map = {o.opponent_id: o for o in opps}
+
+        unique_genomes = []
+        seen_shapes: set[str] = set()
+        rng = random.Random(2027)
+        for cand in seeds:
+            if cand.shape_label not in seen_shapes:
+                seen_shapes.add(cand.shape_label)
+                unique_genomes.append(cand)
+            if len(unique_genomes) >= 12:
+                break
+        while len(unique_genomes) < 12:
+            cand = mutate(seeds[len(unique_genomes) % len(seeds)], self.domain, rng)
+            if cand.shape_label not in seen_shapes:
+                seen_shapes.add(cand.shape_label)
+                unique_genomes.append(cand)
+
+        # Build a refined clone sharing veteran #0's exact shape_label with a different mentality
+        g0 = unique_genomes[0]
+        same_shape_clone = TacticGenome(
+            mentality=1 if g0.mentality != 1 else 7,
+            instructions=dict(g0.instructions),
+            ip_cells=tuple(dict(c) for c in g0.ip_cells),
+            oop_cells=tuple(dict(c) for c in g0.oop_cells),
+        )
+        self.assertEqual(same_shape_clone.shape_label, g0.shape_label)
+
+        outcome_by_gid: dict[str, tuple[int, int, float, float]] = {}
+
+        class MockGateBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+                self.workers = 2
+
+            def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                rows = []
+                for j in jobs:
+                    gid = str(j["genome_id"])
+                    gf, ga, xgf, xga = outcome_by_gid[gid]
+                    rows.append(
+                        {
+                            "genome_id": gid,
+                            "tier": j["tier"],
+                            "opponent_id": j["opponent_id"],
+                            "opponent_formation": opp_map[j["opponent_id"]].formation_group,
+                            "venue": j["venue"],
+                            "seed": int(j["seed"]),
+                            "goals_for": gf,
+                            "goals_against": ga,
+                            "xg_for": xgf,
+                            "xg_against": xga,
+                            "shots_for": 12,
+                            "shots_against": 7,
+                            "possession_for": 0.52,
+                            "native_elapsed_s": 0.01,
+                        }
+                    )
+                return rows
+
+        def _make_rows(gid: str, sched: list[dict[str, Any]], stats: tuple[int, int, float, float]) -> list[dict[str, Any]]:
+            gf, ga, xgf, xga = stats
+            return [
+                {
+                    "genome_id": gid,
+                    "tier": sl["tier"],
+                    "opponent_id": sl["opponent_id"],
+                    "opponent_formation": sl["opponent_formation"],
+                    "venue": sl["venue"],
+                    "seed": sl["seed"],
+                    "goals_for": gf,
+                    "goals_against": ga,
+                    "xg_for": xgf,
+                    "xg_against": xga,
+                    "shots_for": 12,
+                    "shots_against": 7,
+                    "possession_for": 0.52,
+                    "native_elapsed_s": 0.01,
+                }
+                for sl in sched
+            ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            arch = OptimizerArchive(tmp_path / "optimizer.db")
+            sched_720 = build_schedule(opps, "underdog", 720, base_seed=100000)
+            sched_240 = build_schedule(opps, "underdog", 240, base_seed=100000)
+
+            vet_gids: list[str] = []
+            for idx in range(10):
+                gid = arch.register_genome(unique_genomes[idx], f"vet_{idx}", 0)
+                vet_gids.append(gid)
+                outcome_by_gid[gid] = (2, 1, 1.65 - idx * 0.02, 1.1)
+                arch.record_matches(_make_rows(gid, sched_720, outcome_by_gid[gid]))
+
+            chal_new_gid = arch.register_genome(unique_genomes[10], "chal_new", 5)
+            outcome_by_gid[chal_new_gid] = (3, 0, 2.6, 0.4)
+            arch.record_matches(_make_rows(chal_new_gid, sched_240, outcome_by_gid[chal_new_gid]))
+
+            chal_clone_gid = arch.register_genome(same_shape_clone, "chal_clone", 6)
+            outcome_by_gid[chal_clone_gid] = (3, 0, 2.7, 0.35)
+            arch.record_matches(_make_rows(chal_clone_gid, sched_240, outcome_by_gid[chal_clone_gid]))
+
+            weak_gid = arch.register_genome(unique_genomes[11], "weak_240", 5)
+            outcome_by_gid[weak_gid] = (0, 2, 0.5, 1.9)
+            arch.record_matches(_make_rows(weak_gid, sched_240, outcome_by_gid[weak_gid]))
+
+            # Before qualification, strictly only the 10 >=720 veterans appear on the official leaderboard
+            lb0 = arch.top_underdog_overall(limit=10, min_matches_override=24)
+            self.assertEqual([x[0] for x in lb0], vet_gids)
+
+            bridge = MockGateBridge(self.domain)
+            work_dir = tmp_path / "tmp"
+            work_dir.mkdir()
+
+            # Cycle 1: veterans 720 -> 960, qualifying challengers 240 -> 480, weak stays 240
+            validate_top10_deep(
+                bridge, arch, opps, opp_map, work_dir, cycle_idx=1,
+                target_matches=1200, step_matches=240, top_k=10,
+                min_matches_override=24, leaderboard_min_matches=720, challenger_limit=5,
+            )
+            for gid in vet_gids:
+                self.assertEqual(arch.stats_for(gid, "underdog").matches, 960)
+            self.assertEqual(arch.stats_for(chal_new_gid, "underdog").matches, 480)
+            self.assertEqual(arch.stats_for(chal_clone_gid, "underdog").matches, 480)
+            self.assertEqual(arch.stats_for(weak_gid, "underdog").matches, 240)
+            lb1 = [x[0] for x in arch.top_underdog_overall(limit=10, min_matches_override=24)]
+            self.assertNotIn(chal_new_gid, lb1)
+            self.assertNotIn(chal_clone_gid, lb1)
+
+            # Cycle 2: veterans 960 -> 1200, qualifying challengers 480 -> 720 and graduate to Top 10!
+            validate_top10_deep(
+                bridge, arch, opps, opp_map, work_dir, cycle_idx=2,
+                target_matches=1200, step_matches=240, top_k=10,
+                min_matches_override=24, leaderboard_min_matches=720, challenger_limit=5,
+            )
+            for gid in vet_gids:
+                self.assertEqual(arch.stats_for(gid, "underdog").matches, 1200)
+            self.assertEqual(arch.stats_for(chal_new_gid, "underdog").matches, 720)
+            self.assertEqual(arch.stats_for(chal_clone_gid, "underdog").matches, 720)
+            self.assertEqual(arch.stats_for(weak_gid, "underdog").matches, 240)
+            lb2 = [x[0] for x in arch.top_underdog_overall(limit=10, min_matches_override=24)]
+            self.assertIn(chal_new_gid, lb2)
+            self.assertIn(chal_clone_gid, lb2)
+            self.assertNotIn(vet_gids[0], lb2)
+            arch.close()
+
+    def test_formation_family_leaders_export_and_download_links(self) -> None:
+        import re
+        from optimizer.publisher import publish_run_to_docs
+        from optimizer.search import _export_champions
+
+        seeds = build_initial_seeds(self.domain)
+        opps = [OpponentPreset(s[0], s[1], s[2], {}) for s in OPPONENT_PRESET_SPECS[:4]]
+        fam_by_key = {fam.key: fam for fam in FORMATION_FAMILY_SPECS}
+
+        def _pick_for(fam_key: str, *, exclude_keys: tuple[str, ...] = ()) -> TacticGenome:
+            fam = fam_by_key[fam_key]
+            for s in seeds:
+                if fam.matches(s) and all(not fam_by_key[ek].matches(s) for ek in exclude_keys):
+                    return s
+            raise AssertionError(f"No seed matched family {fam_key}")
+
+        g_4231 = _pick_for("back4_4231", exclude_keys=("back4_442",))
+        g_442 = _pick_for("back4_442", exclude_keys=("back4_4231",))
+        g_5221_base = _pick_for("back5_5221")
+        g_5221_alt = TacticGenome(
+            mentality=1 if g_5221_base.mentality != 1 else 7,
+            instructions=dict(g_5221_base.instructions),
+            ip_cells=tuple(dict(c) for c in g_5221_base.ip_cells),
+            oop_cells=tuple(dict(c) for c in g_5221_base.oop_cells),
+        )
+
+        class _MockFamilyExportBridge:
+            def __init__(self, dom: CatalogDomain) -> None:
+                self.domain = dom
+
+            def export_fmf(self, genome, out_path: Path, name: str):
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b"FMF_FAMILY_OK")
+                return {"native_roundtrip_verified": True}
+
+        def _rows(gid: str, n: int, gf: int, ga: int, xgf: float, xga: float) -> list[dict[str, Any]]:
+            sched = build_schedule(opps, "underdog", n, base_seed=100000)
+            return [
+                {
+                    "genome_id": gid, "tier": sl["tier"], "opponent_id": sl["opponent_id"],
+                    "opponent_formation": sl["opponent_formation"], "venue": sl["venue"], "seed": sl["seed"],
+                    "goals_for": gf, "goals_against": ga, "xg_for": xgf, "xg_against": xga,
+                    "shots_for": 10, "shots_against": 8, "possession_for": 0.5, "native_elapsed_s": 0.01,
+                }
+                for sl in sched
+            ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            run_dir = tmp_path / "run_fam"
+            docs_dir = tmp_path / "docs_fam"
+            arch = OptimizerArchive(run_dir / "optimizer.db")
+            try:
+                gid_5221_720 = arch.register_genome(g_5221_base, "fam_720", 1)
+                arch.record_matches(_rows(gid_5221_720, 720, 1, 1, 1.2, 1.2))
+                gid_5221_240 = arch.register_genome(g_5221_alt, "fam_240", 2)
+                arch.record_matches(_rows(gid_5221_240, 240, 3, 0, 2.5, 0.5))
+
+                gid_4231 = arch.register_genome(g_4231, "fam_4231", 1)
+                arch.record_matches(_rows(gid_4231, 240, 2, 1, 1.5, 1.0))
+
+                gid_442 = arch.register_genome(g_442, "fam_442", 1)
+                arch.record_matches(_rows(gid_442, 96, 1, 1, 1.1, 1.1))
+
+                fam_rows = {fr["fam"].key: fr for fr in arch.best_by_formation_family()}
+                self.assertEqual(fam_rows["back5_5221"]["best"][0], gid_5221_720)
+                self.assertEqual(fam_rows["back4_4231"]["best"][0], gid_4231)
+                self.assertEqual(fam_rows["back4_442"]["best"][0], gid_442)
+
+                exported = _export_champions(
+                    _MockFamilyExportBridge(self.domain),
+                    arch,
+                    run_dir / "exports",
+                    min_matches_override=8,
+                )
+                self.assertTrue(exported[gid_5221_720].name.startswith("FM27_underdog_overall_"))
+                self.assertTrue(exported[gid_4231].name.startswith("FM27_family_back4_4231_"))
+                self.assertTrue(exported[gid_442].name.startswith("FM27_family_back4_442_"))
+                self.assertEqual(len(list((run_dir / "exports").glob(f"*_{gid_5221_720[:8]}.fmf"))), 1)
+            finally:
+                arch.close()
+
+            publish_run_to_docs(
+                run_dir,
+                docs_dir,
+                catalog_path=CATALOG_PATH,
+                git_push=False,
+                min_matches_override=8,
+            )
+            self.assertTrue((docs_dir / "exports" / exported[gid_4231].name).is_file())
+            self.assertTrue((docs_dir / "exports" / exported[gid_442].name).is_file())
+
+            html_txt = (docs_dir / "index.html").read_text(encoding="utf8")
+            md_txt = (docs_dir / "report.md").read_text(encoding="utf8")
+            self.assertIn("<th>战术文件</th>", html_txt)
+            self.assertIn("| 导出文件 |", md_txt)
+            self.assertIn("720 场", html_txt)
+            self.assertIn(f'href="exports/{exported[gid_4231].name}"', html_txt)
+            self.assertIn(f'href="exports/{exported[gid_442].name}"', html_txt)
+            self.assertIn(exported[gid_4231].name, md_txt)
+            self.assertIn(exported[gid_442].name, md_txt)
+            self.assertIsNone(re.search(r"[CD]:\\", html_txt))
+            self.assertIsNone(re.search(r"[CD]:\\", md_txt))
 
 
 if __name__ == "__main__":

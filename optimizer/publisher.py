@@ -13,6 +13,8 @@ import time
 from typing import Any, Sequence
 
 import optimizer.archive as archive_mod
+if getattr(archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 3 or not hasattr(archive_mod.OptimizerArchive, "best_by_formation_family"):
+    archive_mod = importlib.reload(archive_mod)
 import optimizer.genome as genome_mod
 from optimizer.genome import CatalogDomain
 import optimizer.report as report_mod
@@ -468,6 +470,24 @@ def publish_run_to_docs(
                 run_exports_dir,
                 gid,
                 expected_niche_key=expected_key,
+                expected_shape_label=archive.genomes[gid].shape_label,
+            )
+            if src_fmf is not None:
+                dst_fmf = docs_exports_dir / src_fmf.name
+                _atomic_copy_bytes(src_fmf.read_bytes(), dst_fmf)
+                exported_for_docs[gid] = dst_fmf
+                keep_names.add(src_fmf.name)
+
+        for fr in archive.best_by_formation_family():
+            if fr["best"] is None:
+                continue
+            gid = fr["best"][0]
+            if gid in exported_for_docs:
+                continue
+            src_fmf = _match_exported_fmf(
+                run_exports_dir,
+                gid,
+                expected_niche_key=f"family_{fr['fam'].key}",
                 expected_shape_label=archive.genomes[gid].shape_label,
             )
             if src_fmf is not None:
