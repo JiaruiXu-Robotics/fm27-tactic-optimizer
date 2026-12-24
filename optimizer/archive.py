@@ -49,8 +49,9 @@ def _high_scoring_score(stats: TacticStats) -> float:
     return screening_score(stats) + 0.30 * eff_gf
 
 
-ARCHIVE_NICHE_VERSION = 3
+ARCHIVE_NICHE_VERSION = 4
 LEADERBOARD_MIN_MATCHES = 720
+FAMILY_LEADER_MIN_MATCHES = 240
 
 PRIMARY_UNDERDOG_NICHES: tuple[NicheSpec, ...] = (
     NicheSpec(
@@ -451,8 +452,11 @@ class OptimizerArchive:
         self,
         *,
         preferred_min_matches: int = LEADERBOARD_MIN_MATCHES,
+        min_matches: int = FAMILY_LEADER_MIN_MATCHES,
     ) -> list[dict[str, Any]]:
         """Compute coverage stats and the best underdog tactic for every formation family."""
+        max_underdog_matches = max((len(self.rows_for(gid, "underdog")) for gid in self.genomes), default=0)
+        strict_gate = min_matches > 0 and max_underdog_matches >= min_matches
         rows: list[dict[str, Any]] = []
         for fam in _genome_mod.FORMATION_FAMILY_SPECS:
             matched: list[tuple[str, TacticGenome, TacticStats]] = []
@@ -462,11 +466,16 @@ class OptimizerArchive:
                     shapes_in_fam.add(g.shape_label)
                     matched.append((gid, g, self.stats_for(gid, "underdog")))
             tested = [m for m in matched if m[2].matches > 0]
-            pool_720 = [m for m in tested if preferred_min_matches > 0 and m[2].matches >= preferred_min_matches]
-            pool_s2b = [m for m in tested if m[2].matches >= 180]
-            pool_s2 = [m for m in tested if m[2].matches >= 96]
-            pool_s1 = [m for m in tested if m[2].matches >= 24]
-            pool = pool_720 or pool_s2b or pool_s2 or pool_s1 or tested
+            if strict_gate:
+                eligible = [m for m in tested if m[2].matches >= min_matches]
+                pool_720 = [m for m in eligible if preferred_min_matches > 0 and m[2].matches >= preferred_min_matches]
+                pool = pool_720 or eligible
+            else:
+                pool_720 = [m for m in tested if preferred_min_matches > 0 and m[2].matches >= preferred_min_matches]
+                pool_s2b = [m for m in tested if m[2].matches >= 180]
+                pool_s2 = [m for m in tested if m[2].matches >= 96]
+                pool_s1 = [m for m in tested if m[2].matches >= 24]
+                pool = pool_720 or pool_s2b or pool_s2 or pool_s1 or tested
             best_entry = max(pool, key=lambda m: (screening_score(m[2]), m[2].matches, m[0])) if pool else None
             rows.append(
                 {

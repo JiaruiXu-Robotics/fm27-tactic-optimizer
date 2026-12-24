@@ -12,7 +12,7 @@ import optimizer.scoring as _scoring_mod
 if not hasattr(_scoring_mod, "UNDERDOG_XGF_CAL_FACTOR"):
     _scoring_mod = importlib.reload(_scoring_mod)
 import optimizer.archive as _archive_mod
-if getattr(_archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 3 or not hasattr(_archive_mod.OptimizerArchive, "best_by_formation_family"):
+if getattr(_archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 4 or not hasattr(_archive_mod, "FAMILY_LEADER_MIN_MATCHES"):
     _archive_mod = importlib.reload(_archive_mod)
 from optimizer.archive import MULTI_TIER_NICHES, PRIMARY_UNDERDOG_NICHES, OptimizerArchive
 import optimizer.genome as _genome_mod
@@ -264,6 +264,8 @@ def generate_reports(
 
     md_lines.append("## 三、全阵型家族遍历进度与各流派榜首")
     md_lines.append("")
+    md_lines.append("（流派榜首门槛：须至少实测满 **240 场**方可上榜并提供 `.fmf` 下载；暂未达标的流派将由马拉松自动补测至 240 场）")
+    md_lines.append("")
     md_lines.append(
         f"- **核心经典 + 现代双阶段原型**: {cov['core_covered']}/{cov['core_total']} ({_pct(cov['core_covered'], cov['core_total'])}) | "
         f"**对称无球阵型库**: {cov['realistic_oop_covered']}/{cov['realistic_oop_total']} ({_pct(cov['realistic_oop_covered'], cov['realistic_oop_total'])}) | "
@@ -288,7 +290,7 @@ def generate_reports(
             exp_name = exp_p.name if exp_p else "-"
             exp_cell = f"[{exp_name}]({prefix}{exp_name})" if (public_mode and exp_name != "-") else f"`{exp_name}`"
         else:
-            lead_cell = "待遍历"
+            lead_cell = "待满 240 场" if fr["tested_count"] > 0 else "待遍历"
             comp_cell = "-"
             ppg_cell = "-"
             xpts_cell = "-"
@@ -541,6 +543,7 @@ tbody tr.cfg-row:last-child>td{{border-bottom:none}}
 <tbody>{''.join(opp_rows)}</tbody>
 </table></div>
 <h2>三、全阵型家族遍历进度与各流派榜首</h2>
+<p class="muted" style="margin:0 0 8px"><small>流派榜首门槛：须至少实测满 240 场方可上榜并提供 .fmf 下载；暂未达标的流派将由马拉松自动补测至 240 场。</small></p>
 <div class="meta">
   <b>系统化阵型遍历统计:</b>
   核心经典与现代双阶段 <b>{cov['core_covered']}/{cov['core_total']}</b> ({_pct(cov['core_covered'], cov['core_total'])}) ·
@@ -566,7 +569,7 @@ tbody tr.cfg-row:last-child>td{{border-bottom:none}}
             else ("<td><span class='muted'>待同步</span></td>" if public_mode else "<td>-</td>")
         )
         if fr["best"] is not None
-        else "<td><span class='muted'>待遍历</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>"
+        else f"<td><span class='muted'>{'待满 240 场' if fr['tested_count'] > 0 else '待遍历'}</span></td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>"
     )
     + "</tr>"
     for fr in family_rows

@@ -13,7 +13,7 @@ import time
 from typing import Any, Sequence
 
 import optimizer.archive as archive_mod
-if getattr(archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 3 or not hasattr(archive_mod.OptimizerArchive, "best_by_formation_family"):
+if getattr(archive_mod, "ARCHIVE_NICHE_VERSION", 0) < 4 or not hasattr(archive_mod, "FAMILY_LEADER_MIN_MATCHES"):
     archive_mod = importlib.reload(archive_mod)
 import optimizer.genome as genome_mod
 from optimizer.genome import CatalogDomain

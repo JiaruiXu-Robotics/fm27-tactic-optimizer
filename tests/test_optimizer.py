@@ -2780,6 +2780,10 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
             docs_dir = tmp_path / "docs_fam"
             arch = OptimizerArchive(run_dir / "optimizer.db")
             try:
+                from optimizer.archive import FAMILY_LEADER_MIN_MATCHES
+                from optimizer.search import backfill_family_leaders
+
+                self.assertEqual(FAMILY_LEADER_MIN_MATCHES, 240)
                 gid_5221_720 = arch.register_genome(g_5221_base, "fam_720", 1)
                 arch.record_matches(_rows(gid_5221_720, 720, 1, 1, 1.2, 1.2))
                 gid_5221_240 = arch.register_genome(g_5221_alt, "fam_240", 2)
@@ -2791,10 +2795,73 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                 gid_442 = arch.register_genome(g_442, "fam_442", 1)
                 arch.record_matches(_rows(gid_442, 96, 1, 1, 1.1, 1.1))
 
+                # Before backfill: back4_442 (96 < 240) is strictly gated out of Section 三!
                 fam_rows = {fr["fam"].key: fr for fr in arch.best_by_formation_family()}
                 self.assertEqual(fam_rows["back5_5221"]["best"][0], gid_5221_720)
                 self.assertEqual(fam_rows["back4_4231"]["best"][0], gid_4231)
-                self.assertEqual(fam_rows["back4_442"]["best"][0], gid_442)
+                self.assertIsNone(fam_rows["back4_442"]["best"])
+
+                exported_pre = _export_champions(
+                    _MockFamilyExportBridge(self.domain),
+                    arch,
+                    run_dir / "exports",
+                    min_matches_override=8,
+                )
+                self.assertTrue(exported_pre[gid_5221_720].name.startswith("FM27_underdog_overall_"))
+                self.assertTrue(exported_pre[gid_4231].name.startswith("FM27_family_back4_4231_"))
+                self.assertNotIn(gid_442, exported_pre)
+                self.assertEqual(len(list((run_dir / "exports").glob(f"*_{gid_5221_720[:8]}.fmf"))), 1)
+
+                publish_run_to_docs(
+                    run_dir,
+                    docs_dir,
+                    catalog_path=CATALOG_PATH,
+                    git_push=False,
+                    min_matches_override=8,
+                )
+                html_pre = (docs_dir / "index.html").read_text(encoding="utf8")
+                md_pre = (docs_dir / "report.md").read_text(encoding="utf8")
+                self.assertIn("待满 240 场", html_pre)
+                self.assertIn("待满 240 场", md_pre)
+                self.assertIn("至少实测满 240 场", html_pre)
+
+                # Run automatic family backfill: back4_442 advances 96 -> 240 (+144 matches)
+                opp_map = {o.opponent_id: o for o in opps}
+
+                class _MockBackfillBridge:
+                    def __init__(self, dom: CatalogDomain) -> None:
+                        self.domain = dom
+                        self.workers = 2
+
+                    def evaluate_jobs(self, jobs, genomes_by_id, opponents_by_id, work_dir, cleanup_logs=True):
+                        return [
+                            {
+                                "genome_id": j["genome_id"], "tier": j["tier"], "opponent_id": j["opponent_id"],
+                                "opponent_formation": opp_map[j["opponent_id"]].formation_group,
+                                "venue": j["venue"], "seed": int(j["seed"]),
+                                "goals_for": 1, "goals_against": 1, "xg_for": 1.1, "xg_against": 1.1,
+                                "shots_for": 10, "shots_against": 8, "possession_for": 0.5, "native_elapsed_s": 0.01,
+                            }
+                            for j in jobs
+                        ]
+
+                work_dir = tmp_path / "tmp_fam"
+                work_dir.mkdir(exist_ok=True)
+                added = backfill_family_leaders(
+                    _MockBackfillBridge(self.domain),
+                    arch,
+                    opps,
+                    opp_map,
+                    work_dir,
+                    label_prefix="Startup",
+                    min_matches=240,
+                    promote_challengers=False,
+                )
+                self.assertEqual(added, 144)
+                self.assertEqual(arch.stats_for(gid_442, "underdog").matches, 240)
+
+                fam_rows_after = {fr["fam"].key: fr for fr in arch.best_by_formation_family()}
+                self.assertEqual(fam_rows_after["back4_442"]["best"][0], gid_442)
 
                 exported = _export_champions(
                     _MockFamilyExportBridge(self.domain),
@@ -2802,10 +2869,7 @@ class TestWideSearchAndTwoStageRefinement(unittest.TestCase):
                     run_dir / "exports",
                     min_matches_override=8,
                 )
-                self.assertTrue(exported[gid_5221_720].name.startswith("FM27_underdog_overall_"))
-                self.assertTrue(exported[gid_4231].name.startswith("FM27_family_back4_4231_"))
                 self.assertTrue(exported[gid_442].name.startswith("FM27_family_back4_442_"))
-                self.assertEqual(len(list((run_dir / "exports").glob(f"*_{gid_5221_720[:8]}.fmf"))), 1)
             finally:
                 arch.close()
 

@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from optimizer.archive import (
+    FAMILY_LEADER_MIN_MATCHES,
     LEADERBOARD_MIN_MATCHES,
     MULTI_TIER_NICHES,
     PRIMARY_UNDERDOG_NICHES,
@@ -1170,6 +1171,96 @@ def run_multi_round_refinement(
     return accepted_count
 
 
+def backfill_family_leaders(
+    bridge: EngineBridge,
+    archive: OptimizerArchive,
+    opponents: Sequence[OpponentPreset],
+    opponents_by_id: dict[str, OpponentPreset],
+    work_dir: Path,
+    label_prefix: str,
+    *,
+    min_matches: int = FAMILY_LEADER_MIN_MATCHES,
+    promote_challengers: bool = True,
+    max_families: int = 6,
+    cooldown_seconds: float = 0.0,
+    budget_fn: Callable[[], bool] | None = None,
+    checkpoint_fn: Callable[[], None] | None = None,
+) -> int:
+    """Backfill under-tested formation family leaders (and optional challengers) up to min_matches."""
+    if min_matches <= 0 or not opponents or (budget_fn is not None and budget_fn()):
+        return 0
+
+    sched_fam = build_schedule(opponents, "underdog", min_matches, base_seed=100000)
+    strict_by_key = {fr["fam"].key: fr for fr in archive.best_by_formation_family(min_matches=min_matches)}
+    any_by_key = {
+        fr["fam"].key: fr for fr in archive.best_by_formation_family(preferred_min_matches=0, min_matches=0)
+    }
+
+    targets: list[tuple[str, str, int]] = []
+    seen_gids: set[str] = set()
+    for fam_key, sfr in strict_by_key.items():
+        if sfr["best"] is not None:
+            continue
+        any_best = any_by_key[fam_key]["best"]
+        if any_best is None:
+            continue
+        cand_gid, _, cand_st = any_best
+        if cand_st.matches < min_matches and cand_gid not in seen_gids:
+            seen_gids.add(cand_gid)
+            targets.append((fam_key, cand_gid, cand_st.matches))
+
+    if promote_challengers and len(targets) < max_families:
+        for fam_key, sfr in strict_by_key.items():
+            if len(targets) >= max_families:
+                break
+            if sfr["best"] is None or sfr["best"][2].matches >= LEADERBOARD_MIN_MATCHES:
+                continue
+            any_best = any_by_key[fam_key]["best"]
+            if (
+                any_best is not None
+                and any_best[0] != sfr["best"][0]
+                and 96 <= any_best[2].matches < min_matches
+                and screening_score(any_best[2]) > screening_score(sfr["best"][2])
+                and any_best[0] not in seen_gids
+            ):
+                seen_gids.add(any_best[0])
+                targets.append((fam_key, any_best[0], any_best[2].matches))
+
+    if not targets:
+        return 0
+
+    total_planned = sum(max(0, min_matches - cur_n) for _, _, cur_n in targets)
+    print(
+        f"[{label_prefix}-FamilyBackfill] 发现 {len(targets)} 个待补满 {min_matches} 场的流派代表"
+        f"（预计补测约 {total_planned} 场）...",
+        flush=True,
+    )
+    total_recorded = 0
+    for fam_key, gid, cur_n in targets:
+        if budget_fn is not None and budget_fn():
+            break
+        shape = archive.genomes[gid].shape_label
+        print(
+            f"  -> 流派 {fam_key} {shape} ({gid[:8]}): {cur_n} -> {min_matches} 场",
+            flush=True,
+        )
+        recorded = _evaluate_missing(
+            bridge,
+            archive,
+            opponents_by_id,
+            [gid],
+            sched_fam,
+            work_dir,
+            f"{label_prefix}-Family-{fam_key}",
+            cooldown_seconds=cooldown_seconds,
+            checkpoint_fn=checkpoint_fn,
+        )
+        total_recorded += recorded
+        if checkpoint_fn is not None and recorded > 0:
+            checkpoint_fn()
+    return total_recorded
+
+
 def validate_top10_deep(
     bridge: EngineBridge,
     archive: OptimizerArchive,
@@ -1490,6 +1581,22 @@ def run_optimization(args: argparse.Namespace) -> Path:
                     budget_fn=lambda: budget_exhausted(0.92),
                     checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
                 )
+            if not tight_budget and not budget_exhausted(0.92):
+                fam_added = backfill_family_leaders(
+                    bridge=bridge,
+                    archive=archive,
+                    opponents=opponents,
+                    opponents_by_id=opponents_by_id,
+                    work_dir=work_dir,
+                    label_prefix="Startup",
+                    min_matches=FAMILY_LEADER_MIN_MATCHES,
+                    promote_challengers=False,
+                    cooldown_seconds=cooldown_sec,
+                    budget_fn=lambda: budget_exhausted(0.95),
+                    checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
+                )
+                if fam_added > 0:
+                    checkpointer.maybe_publish(force=True)
             cycle_idx = int(archive.get_meta("last_cycle", 0))
             gen_idx = int(archive.get_meta("last_generation", 0))
             while not budget_exhausted(0.95):
@@ -1572,6 +1679,22 @@ def run_optimization(args: argparse.Namespace) -> Path:
                         min_matches_override=eff_s1,
                         leaderboard_min_matches=eff_top10_lb_min,
                         challenger_limit=eff_top10_challengers,
+                        cooldown_seconds=cooldown_sec,
+                        budget_fn=lambda: budget_exhausted(0.98),
+                        checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
+                    )
+
+                if not tight_budget and not budget_exhausted(0.97):
+                    backfill_family_leaders(
+                        bridge=bridge,
+                        archive=archive,
+                        opponents=opponents,
+                        opponents_by_id=opponents_by_id,
+                        work_dir=work_dir,
+                        label_prefix=f"Cycle{cycle_idx}",
+                        min_matches=FAMILY_LEADER_MIN_MATCHES,
+                        promote_challengers=True,
+                        max_families=6,
                         cooldown_seconds=cooldown_sec,
                         budget_fn=lambda: budget_exhausted(0.98),
                         checkpoint_fn=lambda: checkpointer.maybe_publish(force=False),
